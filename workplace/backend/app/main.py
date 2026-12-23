@@ -5,8 +5,11 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import ValidationError
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 from app.core.commerce_errors import CommerceError
 from app.core.config import Settings
@@ -16,6 +19,8 @@ from app.db import (
     database_is_healthy,
     initialize_database,
 )
+from app.mcp.auth import AuthenticatedMCP
+from app.mcp.server import create_mcp_transport
 from app.models.cart import MAX_QUANTITY
 from app.routes import auth, cart, eval, orders, restaurants, users
 from app.routes.commerce_errors import commerce_error
@@ -27,6 +32,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings = Settings()
         except ValidationError as error:
             raise RuntimeError(f"Invalid backend configuration\n{error}") from None
+
+    mcp_security = TransportSecuritySettings(
+        allowed_hosts=settings.mcp_allowed_hosts,
+        allowed_origins=[
+            settings.frontend_origin,
+            *(str(origin).rstrip("/") for origin in settings.mcp_allowed_origins),
+        ],
+    )
+
+    def new_mcp_session() -> AsyncSession:
+        return app.state.session_factory()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -43,13 +59,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.session_factory = async_sessionmaker(
                 engine, expire_on_commit=False
             )
-            yield
+            transport = create_mcp_transport(settings, new_mcp_session, mcp_security)
+            app.state.mcp_transport = transport
+            async with transport.run():
+                yield
         finally:
             await engine.dispose()
 
     app = FastAPI(title=settings.app_name, debug=settings.debug, lifespan=lifespan)
     app.state.settings = settings
 
+    async def mcp_dispatch(scope: Scope, receive: Receive, send: Send) -> None:
+        await app.state.mcp_transport.handle_request(scope, receive, send)
+
+    app.router.routes.append(
+        Route(
+            "/mcp",
+            AuthenticatedMCP(mcp_dispatch, new_mcp_session, settings, mcp_security),
+            methods=["POST", "GET", "DELETE"],
+        )
+    )
     app.include_router(auth.router)
     app.include_router(users.router)
     app.include_router(eval.router)

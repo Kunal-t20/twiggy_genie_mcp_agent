@@ -130,6 +130,90 @@ For an MCP adapter, resolve the bearer token through `resolve_authenticated_user
 
 Use a fresh session or finish the authentication transaction before calling a service that opens its own transaction. Write services own the commit and rollback. Service failures raise `CommerceError` with a code, message, and optional context. The caller owns the human approval interaction.
 
+## Authenticated MCP
+
+The official Python MCP SDK serves Streamable HTTP at `http://127.0.0.1:8000/mcp` when the FastAPI backend is running locally. The FastAPI lifespan starts and stops the MCP transport with the existing database engine. The endpoint uses stateless JSON responses. Each protocol request, including initialization and discovery, must carry `Authorization: Bearer <JWT>`. Use the token from `POST /api/eval/token` directly. A session header carries no authority.
+
+The HTTP boundary resolves the active user in PostgreSQL and binds only the authenticated UUID to that request. Each tool opens its own database session and calls the existing commerce service. Those services read the current profile and enforce ownership, dietary and allergen restrictions, budgets, and checkout state. The MCP results omit raw restaurant descriptions. Treat remaining catalog text as untrusted data.
+
+### Tool contracts
+
+| Name | Arguments | Structured success |
+| --- | --- | --- |
+| `search_restaurants` | Optional `city`, `name`, `cuisine`, `dish`, `max_price`, `min_rating`, `max_eta_minutes`, `open_only`, `limit`, `offset` | Ranked page of restaurants with a compatible matching dish, price, rating, and ETA |
+| `get_menu` | `restaurant_id`, optional `dish`, `max_price`, `limit`, `offset` | Restaurant with `is_open`, and compatible dishes with classification, Jain flag, allergens, spice level, price, rating, and ETA |
+| `add_to_cart` | `dish_id`, integer `quantity` from 1 to 99, optional `budget` | Cart, version, quantities, unit prices, totals, budget, and safety issues |
+| `view_cart` | Optional `budget` | Current cart and budget |
+| `preview_order` | Optional `budget` | Exact items, total, delivery context, ETA, warnings, additional approval requirement, confirmation ID, and expiration |
+| `place_order` | `confirmation_id`, and `approval_id` if checkout requires it | Persisted simulated order and status |
+| `track_order` | `order_id` (UUID) | Status, ETA, history, and `cancellation_eligible` |
+| `cancel_order` | `order_id` (UUID), optional `reason` | Order with resulting status and cancellation details |
+| `update_cart_item` | `dish_id`, replacement `quantity`, optional `budget` | Updated cart |
+| `remove_cart_item` | `dish_id`, optional `budget` | Cart with the requested line removed |
+| `clear_cart` | Optional `budget` | Empty cart with its current version |
+
+Use `tools/list` for the full JSON Schemas. Tool failures have `isError: true` with a structured `code`, `message`, and optional context. Existing commerce codes such as `DIETARY_VIOLATION`, `ALLERGEN_VIOLATION`, `BUDGET_EXCEEDED`, `CART_CHANGED`, and `ORDER_NOT_FOUND` are retained. Rejected transport authentication returns HTTP 401 with a Bearer challenge.
+
+### Human approval
+
+1. Present the entire checkout preview to the human and wait for an explicit response approving the exact items, delivery details, and total. The confirmation ID binds the checkout in PostgreSQL. Genuine consent comes from the human's response.
+2. For a high-value or over-budget preview, present the warning and obtain a separate explicit human response. The authenticated client then calls REST `POST /api/orders/confirm` with `{"confirmation_id":"<preview ID>"}` to obtain the scoped `approval_id`. The additional approval endpoint remains outside MCP tool discovery.
+3. Invoke `place_order` with the preview ID and, when required, the scoped approval ID. The backend revalidates the cart, prices, restrictions, budget, and expiry and consumes its confirmation atomically. For a stale checkout, display a new preview and collect fresh approval.
+
+Generic MCP clients are responsible for collecting genuine approval before placement. For a future first-party Genie app, hold the bearer credential in the trusted host adapter. Bind the presented preview and pending approval to the authenticated account, the exact confirmation ID, the total, and the expiry. Accept a one-time user interface confirmation through an authenticated first-party action. For high totals or budget overages, record a separate explicit action tied to that same preview, call the REST approval endpoint from the host, and inject the returned approval token only into the authorized placement call. The agent should propose the tool call while the host checks and consumes the user action before dispatch.
+
+### Local verification with the SDK or MCP Inspector
+
+For a disposable run, set `TEST_DATABASE_URL` to your dedicated `twiggy_test_*` PostgreSQL database as described below. In the server shell use that URL for the app, seed it, and start Uvicorn.
+
+```powershell
+if (-not $env:TEST_DATABASE_URL) { throw 'Set a disposable TEST_DATABASE_URL first' }
+$env:DATABASE_URL = $env:TEST_DATABASE_URL
+uv run --locked python -m scripts.seed_database
+uv run --locked python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+In a second shell, the official Python SDK smoke script provisions an evaluation user, initializes MCP, discovers tools, and runs search, menu, cart, and preview. It asks for interactive approval before placement and optionally before cancellation. Use `--preview-only` for an unattended preview.
+
+```powershell
+uv run --locked python -m scripts.mcp_smoke --cancel
+```
+
+For MCP Inspector CLI, use a Node version supported by Inspector. Mint an evaluation token and keep it in your shell.
+
+```powershell
+$base = 'http://127.0.0.1:8000'
+$evaluation = Invoke-RestMethod "$base/api/eval/token" -Method Post -ContentType 'application/json' -Body (
+    '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+)
+$mcpArgs = @('--cli', '--protocol-era', 'legacy', "$base/mcp", '--transport', 'http',
+             '--header', "Authorization: Bearer $($evaluation.token)")
+npx.cmd -y '@modelcontextprotocol/inspector@2.20.0' @mcpArgs --method tools/list
+npx.cmd -y '@modelcontextprotocol/inspector@2.20.0' @mcpArgs --method tools/call --tool-name search_restaurants --tool-arg 'name=Chaat Hub 1'
+npx.cmd -y '@modelcontextprotocol/inspector@2.20.0' @mcpArgs --method tools/call --tool-name get_menu --tool-arg 'restaurant_id=R001'
+npx.cmd -y '@modelcontextprotocol/inspector@2.20.0' @mcpArgs --method tools/call --tool-name add_to_cart --tool-arg 'dish_id=D0001' 'quantity=1'
+npx.cmd -y '@modelcontextprotocol/inspector@2.20.0' @mcpArgs --method tools/call --tool-name view_cart
+npx.cmd -y '@modelcontextprotocol/inspector@2.20.0' @mcpArgs --method tools/call --tool-name preview_order
+```
+
+Review the actual preview and obtain human approval. If additional approval is required, follow the REST step above. Then run the placement and use the returned UUID for tracking. Cancel only with permission and while the order is eligible.
+
+```powershell
+$confirmation = Read-Host 'Confirmation ID from the approved preview'
+npx.cmd -y '@modelcontextprotocol/inspector@2.20.0' @mcpArgs --method tools/call --tool-name place_order --tool-arg "confirmation_id=$confirmation"
+$orderId = Read-Host 'Order UUID returned by placement'
+npx.cmd -y '@modelcontextprotocol/inspector@2.20.0' @mcpArgs --method tools/call --tool-name track_order --tool-arg "order_id=$orderId"
+npx.cmd -y '@modelcontextprotocol/inspector@2.20.0' @mcpArgs --method tools/call --tool-name cancel_order --tool-arg "order_id=$orderId"
+```
+
+For a checkout requiring the second approval, also pass `"approval_id=$approvalId"` to `--tool-arg` on the placement call. See the [MCP Inspector CLI documentation](https://github.com/modelcontextprotocol/inspector/blob/main/clients/cli/README.md).
+
+### Remote configuration
+
+Keep SDK Host and Origin checks enabled. Defaults accept loopback Host values and the configured `FRONTEND_URL` as an Origin. Set `MCP_ALLOWED_HOSTS` to a JSON list of exact externally visible Host values, with a port if the proxy forwards one. Set `MCP_ALLOWED_ORIGINS` to a JSON list of additional exact trusted origins if needed by the transport. Direct cross-origin browser access also uses the FastAPI CORS policy configured by `FRONTEND_URL`. Native clients can omit Origin. Use HTTPS and forward `Authorization`, Host, and the MCP protocol headers through the reverse proxy.
+
+The competition server expects a pre-issued Twiggy JWT. Clients that only support automatic OAuth discovery need a different authentication integration. The stateless endpoint uses request-response JSON and has no resumable stream, server push, sampling, or elicitation. Phase 4 uses the existing database schema.
+
 ## Tests and lint
 
 Use a dedicated local PostgreSQL database whose name starts with `twiggy_test_`. For example, create one with the existing container if needed, then set its URL in the shell.

@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 from uuid import uuid4
@@ -113,8 +114,25 @@ async def api_client(monkeypatch, database_engine, test_database_settings):
         main, "create_database_engine", lambda _settings: database_engine
     )
     app = main.create_app(test_database_settings)
-    async with (
-        app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
-    ):
-        yield client
+    ready, stop = asyncio.Event(), asyncio.Event()
+
+    async def run_lifespan():
+        # The SDK task group must enter and exit in the same task.
+        async with app.router.lifespan_context(app):
+            ready.set()
+            await stop.wait()
+
+    lifespan = asyncio.create_task(run_lifespan())
+    startup = asyncio.create_task(ready.wait())
+    try:
+        await asyncio.wait({startup, lifespan}, return_when=asyncio.FIRST_COMPLETED)
+        if lifespan.done():
+            await lifespan
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            yield client
+    finally:
+        startup.cancel()
+        stop.set()
+        await lifespan

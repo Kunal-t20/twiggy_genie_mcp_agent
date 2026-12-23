@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import Literal, Self
 
@@ -38,6 +39,17 @@ class Settings(BaseSettings):
     delivery_overhead_minutes: int = Field(default=5, ge=0, le=120)
     confirmation_expire_minutes: int = Field(default=5, ge=1, le=60)
     order_simulation_step_seconds: int = Field(default=15, ge=1, le=3600)
+    mcp_allowed_hosts: list[str] = Field(
+        default_factory=lambda: [
+            "127.0.0.1",
+            "127.0.0.1:*",
+            "localhost",
+            "localhost:*",
+            "[::1]",
+            "[::1]:*",
+        ]
+    )
+    mcp_allowed_origins: list[AnyHttpUrl] = Field(default_factory=list)
 
     @field_validator("database_url")
     @classmethod
@@ -85,6 +97,28 @@ class Settings(BaseSettings):
         ):
             raise ValueError("URL must be an HTTP(S) origin")
         return value
+
+    @field_validator("mcp_allowed_hosts")
+    @classmethod
+    def validate_mcp_hosts(cls, values: list[str]) -> list[str]:
+        if not values:
+            raise ValueError("Configure at least one MCP Host value")
+        for value in values:
+            if value in {"127.0.0.1:*", "localhost:*", "[::1]:*"}:
+                continue
+            match = re.fullmatch(
+                r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::([0-9]{1,5}))?", value
+            )
+            if not match or (match[1] is not None and not 1 <= int(match[1]) <= 65535):
+                raise ValueError(
+                    "Use exact MCP Host values with optional ports, or loopback port wildcards"
+                )
+        return values
+
+    @field_validator("mcp_allowed_origins")
+    @classmethod
+    def validate_mcp_origins(cls, values: list[AnyHttpUrl]) -> list[AnyHttpUrl]:
+        return [cls.validate_frontend_url(value) for value in values]
 
     @field_validator("dataset_dir")
     @classmethod
