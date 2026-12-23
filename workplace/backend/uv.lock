@@ -585,20 +585,6 @@ wheels = [
 ]
 
 [[package]]
-name = "langchain"
-version = "1.7.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "langchain-core" },
-    { name = "langgraph" },
-    { name = "pydantic" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/97/c7/45904e7289783b3c4b25e8115b1ef6df8d52c6fd46f65c1a81ced609cec8/langchain-1.7.1.tar.gz", hash = "sha256:764a3f4827b328217d213df3f3e984bc3af2ea74644a3a9bcffecf6329931cd1", size = 807754, upload-time = "2026-12-21T06:49:44.359Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/6e/60/69fe7376f889c43d2c99e7368eaaeefdb9a908ebababc3861c902fd98050/langchain-1.7.1-py3-none-any.whl", hash = "sha256:23d3d32b8e8b1eb0409f14d27acf0edbfd606831ee3cfc43ed9e5cfc56cec9fa", size = 193896, upload-time = "2026-12-21T06:49:43.033Z" },
-]
-
-[[package]]
 name = "langchain-core"
 version = "1.9.6"
 source = { registry = "https://pypi.org/simple" }
@@ -677,7 +663,7 @@ wheels = [
 
 [[package]]
 name = "langgraph"
-version = "1.3.6"
+version = "1.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
@@ -687,51 +673,51 @@ dependencies = [
     { name = "pydantic" },
     { name = "xxhash" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c7/fd/8848ede49bf4ac61ab26aed865819c5a70dac7179f563fdb3ab6b6eb1458/langgraph-1.3.6.tar.gz", hash = "sha256:4e9efa2168ce3e9412f3f407c6c684d8a0356225a479a04f2359a41e377bb181", size = 832883, upload-time = "2026-12-22T18:54:28.046Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/44/d5/25cbfe77e1a433359ead8c63ef61115e0a682d70c930465a63085231db31/langgraph-1.3.1.tar.gz", hash = "sha256:e0169822ea2e976dce37c8f29e377c529ddae78ffed013491315a5a11fd5fe77", size = 801502, upload-time = "2026-12-10T01:27:59.179Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9f/99/5017f6757974ebedb130f564814ce21e8daf083279e1ead445b707519eff/langgraph-1.3.6-py3-none-any.whl", hash = "sha256:08916aa216b6da82669f1e4d733633ab32248398696c43eb60a0148c175b03d7", size = 280583, upload-time = "2026-12-22T18:54:26.54Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/89/cadcd349a9b3c537039c5d3f3750a5afe90969cb61bcc8887f83f58e9756/langgraph-1.3.1-py3-none-any.whl", hash = "sha256:9c7dfa7065daa5e8641c3ab3958166b3576fa3c911802a2ebe74995586958fe1", size = 270850, upload-time = "2026-12-10T01:27:57.54Z" },
 ]
 
 [[package]]
 name = "langgraph-checkpoint"
-version = "4.4.2"
+version = "4.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
     { name = "ormsgpack" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/81/0f/822beb731e1f4cd5170aad0ef31aac9cfd9fa3fd1c3255e509bf7ba808da/langgraph_checkpoint-4.4.2.tar.gz", hash = "sha256:7d2ed8f29b3432cec5051bb6980ba0c317849abd00e720f1b3ef81ba5e8fd680", size = 169707, upload-time = "2026-12-22T18:39:47.707Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/57/d2/311de05576badc06c9a1a5aeb50e5f53fc6355f4aa4d7c6dcf0628404966/langgraph_checkpoint-4.4.0.tar.gz", hash = "sha256:5911b1933bb25a7630a18a9bdfea0b19b9a422b7ba08556b49687002ee39694b", size = 168583, upload-time = "2026-12-14T22:29:00.837Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c8/38/0db79d7282d4b981ca1a90e485d47d5b76ea8a9e32e231f6968ac434f0b0/langgraph_checkpoint-4.4.2-py3-none-any.whl", hash = "sha256:fa1db23d1c4754875950dc8a9b26b8848ce85737011f29a187a5011e047b63c6", size = 62459, upload-time = "2026-12-22T18:39:46.651Z" },
+    { url = "https://files.pythonhosted.org/packages/95/fb/968cef6c83189de04642bd6b3b13bac09f6b8087208f552cabd539767eb5/langgraph_checkpoint-4.4.0-py3-none-any.whl", hash = "sha256:d7d4389a94fe6176a4977252b1f05d0184b9089332256f245da5996a3bf58d0f", size = 62267, upload-time = "2026-12-14T22:28:59.855Z" },
 ]
 
 [[package]]
 name = "langgraph-prebuilt"
-version = "1.2.0"
+version = "1.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
     { name = "langgraph-checkpoint" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/33/27/92246f07cd718d2ab05f1b0bd618d47a20efd63b854690c04b4b175597c3/langgraph_prebuilt-1.2.0.tar.gz", hash = "sha256:be81b0cc2784ab3d67be52e3c1d63bcaceaff96d8545f67891b80ed4e90cf601", size = 165577, upload-time = "2026-12-18T16:06:38.096Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b5/51/e44110cba9383391e5fd41ff3a5832712f988bb9152a95f6ccb8e7b89bba/langgraph_prebuilt-1.1.3.tar.gz", hash = "sha256:7ee72332e925000e3d24d2d491dd0ebb9d3a44dbffe650185943b730a832cf6d", size = 183612, upload-time = "2026-11-19T05:26:06.632Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/32/3b/5b2323d4d497e529795543cb840ccf2074ac59cc748b0d230a8d3187bade/langgraph_prebuilt-1.2.0-py3-none-any.whl", hash = "sha256:a79f2561fe4731c71b406a68be92d6379e8937a7946e3c4f19b146d58ba6179e", size = 42730, upload-time = "2026-12-18T16:06:36.843Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/f3/f1d3426c239dc7eca37e1e49586f7559cc224d3a12933e22e0070a4e8e13/langgraph_prebuilt-1.1.3-py3-none-any.whl", hash = "sha256:7b55eb1c2004348b73b9af9e2f81e5f3eda47dcf13d885ccb4195538426c55ce", size = 42512, upload-time = "2026-11-19T05:26:05.396Z" },
 ]
 
 [[package]]
 name = "langgraph-sdk"
-version = "0.4.17"
+version = "0.4.15"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "langchain-core" },
     { name = "langchain-protocol" },
-    { name = "meteorjson" },
+    { name = "orjson" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/de/c9/a42b8875312dc2a694aea5a774f79d0f06b4d5753b2392dc72e4070233d3/langgraph_sdk-0.4.17.tar.gz", hash = "sha256:aab5b3e41c06c98f3d5e226506f7acb8605e88386c1c5289e57c51e5d425d4fa", size = 368525, upload-time = "2026-12-12T00:27:29.469Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/7f/fc7dbe728672e4cff0c4aa3415946dfd935e5ffa161fbbcd306105c334ea/langgraph_sdk-0.4.15.tar.gz", hash = "sha256:70d1eca2785d04ef017761108d065083962c17ab6ed76c10fe6bbcddbf21a53d", size = 367138, upload-time = "2026-12-10T00:54:44.959Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/68/bb3ff8ecfc4160a74f4c1da911881f015f9a91dce53d63b224c9c585da8e/langgraph_sdk-0.4.17-py3-none-any.whl", hash = "sha256:e73b9e9bc5724fd721a39cfe7e4cb8f2d9660595e2c6eb59bb878d271e725561", size = 172662, upload-time = "2026-12-12T00:27:28.428Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/47/6480209733bfdc9afbb3ca93b4aab376b0417532073fb93db5740562e3b5/langgraph_sdk-0.4.15-py3-none-any.whl", hash = "sha256:15fc7b4a956cf21c403165961bfa2c06a93f7128ed22ae28bf72f5059599082a", size = 172492, upload-time = "2026-12-10T00:54:43.775Z" },
 ]
 
 [[package]]
@@ -840,6 +826,24 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ce/34/4c10355ecd42186c1b6585ec1bb8515e7ea2b62aa271664feb60f723e9e1/opentelemetry_api-1.46.2.tar.gz", hash = "sha256:8d740299afccbd592fce4e3b37cb48f5f4719ed1ace5415b6e5db9654725ad16", size = 86882, upload-time = "2026-12-17T10:11:16.518Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/df/7a/5fb1f2575720f2eede57a24fa0b30a44b12e38d3ca1ca1268a4df2b6475b/opentelemetry_api-1.46.2-py3-none-any.whl", hash = "sha256:fabde235081afc2c5a5203d5df75e15297720295c423a6258ac729b60d6ac15e", size = 66146, upload-time = "2026-12-17T10:10:55.957Z" },
+]
+
+[[package]]
+name = "orjson"
+version = "3.13.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f2/72/380b97dc45bd162d23afe5194721ef678d9eac7cfaa549fe2873f7f0a518/orjson-3.13.0.tar.gz", hash = "sha256:d1de5eb04485110c5da4c657e49168995d55e076b1ce60f1a042e254f4186c4f", size = 2732604, upload-time = "2026-10-07T14:09:25.719Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a9/56/f8ad2546150168858c16915c452b00eecb79597597524d1ad6ae14ad4eab/orjson-3.13.0-cp313-cp313-macosx_10_15_x86_64.macosx_11_0_arm64.macosx_10_15_universal2.whl", hash = "sha256:64e8f345048d988c8b68d3882e5d41028fca1219a9939b32e4a77be34c8ae8e3", size = 222892, upload-time = "2026-10-07T14:08:37.495Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/19/725d23160b2471a3f27026c55bb79af34687652d8be8f5f583cee5dcd42f/orjson-3.13.0-cp313-cp313-macosx_15_0_arm64.whl", hash = "sha256:ded33b972cffdaf4ca0ac917338ab61d2bb10d68987dbcae641c313fbfdbf499", size = 123319, upload-time = "2026-10-07T14:08:38.989Z" },
+    { url = "https://files.pythonhosted.org/packages/ac/08/e5d81a00b22c73dfcb60d80da3bd92d5a7684346593536565f184dbae3c9/orjson-3.13.0-cp313-cp313-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:45e34deb3437509f4ec9888dd9ee5dc426cfe21be10f1eb4ea3a9e4d33034f9e", size = 113196, upload-time = "2026-10-07T14:08:40.383Z" },
+    { url = "https://files.pythonhosted.org/packages/67/78/fda6117c69a43e470b1e9dff38dd8c5f0bc6fd8a47e4d4561ab023039335/orjson-3.13.0-cp313-cp313-manylinux2014_i686.manylinux_2_17_i686.whl", hash = "sha256:9825b954155b345c4759f24e5f8d652b9aec2261bb5d4e1abe06bba0a1200535", size = 130245, upload-time = "2026-10-07T14:08:41.878Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/31/d0cfebd456defb234414795ae7599696bf124843dfe077d0c9ece0c93554/orjson-3.13.0-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:b081f0e7b600ff24513dec4ca75507fa05e904607847e386e8310d5b7b96b6c7", size = 128981, upload-time = "2026-10-07T14:08:43.716Z" },
+    { url = "https://files.pythonhosted.org/packages/45/46/f8d83189ff5b7b2ff225a58c5908618cc4e86afe09e65d17a30ac68c9da4/orjson-3.13.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:cbed5f4c4b88d94bcc36115f4c3bb3aa25da1563a5c3328aa3acebce2b083040", size = 130370, upload-time = "2026-10-07T14:08:45.132Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/6a/d6344c305003ea826b3fa0482645a897a3cd6d477ed74e1fe15d3322cb23/orjson-3.13.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:e9b61676116f755126b90e740a9cff36b91562f47ec330056cc88cc3b9f02f4b", size = 134595, upload-time = "2026-10-07T14:08:46.63Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/52/d73fa44f88d53e02d10de1cf77c16ed13204ff5bca47e1692da6b406619c/orjson-3.13.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:3ef75ed7e81dae34a3649f82df52cd85f9ac839a7d6ec78ab355b33b3b27ef7f", size = 126513, upload-time = "2026-10-07T14:08:48.111Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/f8/bcfc50b4ab851c4f9c0ee62f52bf3b28f0bcd0d9fe08e0ad98d4585148db/orjson-3.13.0-cp313-cp313-win_amd64.whl", hash = "sha256:4ee06e53b998c71ce3eb93b86222912fdd9dcced685ac64d4525d36fac338ea4", size = 121371, upload-time = "2026-10-07T14:08:49.549Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/7a/d6927845712ec2b1e89263cd12d7203531db185dbad67f914226f2fca156/orjson-3.13.0-cp313-cp313-win_arm64.whl", hash = "sha256:89efecad02515df7f318d0613b5dfd6d2a1acd323a2b8294712789a715945525", size = 126134, upload-time = "2026-10-07T14:08:51.118Z" },
 ]
 
 [[package]]
@@ -1286,11 +1290,13 @@ dependencies = [
     { name = "email-validator" },
     { name = "fastapi" },
     { name = "httpx" },
-    { name = "langchain" },
+    { name = "langchain-core" },
     { name = "langchain-google-genai" },
     { name = "langchain-groq" },
     { name = "langchain-mcp-adapters" },
     { name = "langgraph" },
+    { name = "langgraph-checkpoint" },
+    { name = "langgraph-sdk" },
     { name = "mcp", extra = ["cli"] },
     { name = "pwdlib", extra = ["argon2"] },
     { name = "pydantic" },
@@ -1312,11 +1318,13 @@ requires-dist = [
     { name = "email-validator", specifier = ">=2.4.0" },
     { name = "fastapi", specifier = ">=0.168.4" },
     { name = "httpx", specifier = ">=0.29.0" },
-    { name = "langchain", specifier = ">=1.7.1" },
+    { name = "langchain-core", specifier = ">=1.9.6" },
     { name = "langchain-google-genai", specifier = ">=4.6.1" },
     { name = "langchain-groq", specifier = ">=1.2.1" },
     { name = "langchain-mcp-adapters", specifier = ">=0.3.2" },
-    { name = "langgraph", specifier = ">=1.3.6" },
+    { name = "langgraph", specifier = "==1.3.1" },
+    { name = "langgraph-checkpoint", specifier = "==4.4.0" },
+    { name = "langgraph-sdk", specifier = "==0.4.15" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.30.0" },
     { name = "pwdlib", extras = ["argon2"], specifier = ">=0.4.2" },
     { name = "pydantic", specifier = ">=2.14.4" },

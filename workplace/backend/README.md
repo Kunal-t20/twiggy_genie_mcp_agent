@@ -214,6 +214,67 @@ Keep SDK Host and Origin checks enabled. Defaults accept loopback Host values an
 
 The competition server expects a pre-issued Twiggy JWT. Clients that only support automatic OAuth discovery need a different authentication integration. The stateless endpoint uses request-response JSON and has no resumable stream, server push, sampling, or elicitation. Phase 4 uses the existing database schema.
 
+## Genie chat API
+
+Genie uses a bounded LangGraph state machine. It loads the authenticated conversation, chooses a trusted approval or direct-intent path when applicable, and otherwise gives a tool-capable chat model the discovered MCP schemas. Proposals pass through an execution policy and tools run sequentially. Results go back to the graph, which stops at a preview, a terminal policy decision, or the turn limits. For catalog and commerce responses, Genie renders facts from the verified results. It streams genuine model wording for short clarifying questions after validation. Provider reasoning stays internal.
+
+The host opens a separate official MCP client per turn to `GENIE_MCP_URL`, with the caller's JWT in the HTTP Authorization header. It discovers schemas through MCP, validates proposed inputs and structured outputs, and invokes actual commerce tools. The provider receives neither the JWT nor private confirmation IDs. The application stores conversations, user and assistant messages, safe tool traces, and trusted pending checkouts in PostgreSQL. The latest 16 user and assistant messages and a compact selection and cart summary form the model context. Earlier messages remain available through the paginated API.
+
+| Method and path | Contract |
+| --- | --- |
+| `POST /api/chat/conversations` | Creates an owned conversation and returns its UUID. |
+| `GET /api/chat/conversations` | Lists owned conversations with optional `limit` and `offset`. |
+| `GET /api/chat/conversations/{id}` | Returns messages and the current public checkout if present. Use `limit` and `before` with a message ID for older messages. |
+| `POST /api/chat/conversations/{id}/messages` | Streams events for `{"message":"Find vegetarian food under 300"}`. Optional `approval_id` binds a later explicit approval phrase to a preview. |
+| `POST /api/chat/conversations/{id}/approve` | Streams events for `{"approval_id":"<stage UUID>","decision":"approve"}`. Use `decline` to abandon the pending checkout. |
+
+The same authenticated conversation can continue after an application restart. A bounded PostgreSQL lease allows one active turn per conversation. A competing request receives HTTP 409. Writes are journaled before dispatch, and successful results are stored before announcing success. A disconnected turn releases its lease and keeps any durable progress. An uncertain write is never automatically retried. A subsequent turn refreshes the cart and asks the user to check order history when a placement outcome could not be verified.
+
+### Provider configuration
+
+Set `GENIE_PROVIDER=gemini`, `GENIE_MODEL` to a currently available tool-capable Gemini model, and `GENIE_API_KEY` to the provider key. Alternatively, configure `groq` and a tool-capable model for that provider. Genie probes the configured model with a harmless tool proposal before its first use. It applies a low temperature, output limits, provider timeouts, and bounded attempts. A provider failure ends the current reasoning path and reports an error. Trusted direct actions, such as showing the cart or processing a human approval, do not require a model call.
+
+The documented defaults expect Uvicorn on `127.0.0.1:8000`. Set `GENIE_MCP_URL` when using another port or host. Remote MCP URLs require HTTPS. The same configured host provides the trusted REST endpoint for additional approval. The turn metrics include attempted tools, blocks, tool errors, provider latency, token use when reported, total latency, and the approval outcome. Set both `GENIE_INPUT_USD_PER_MILLION` and `GENIE_OUTPUT_USD_PER_MILLION` to enable a cost estimate.
+
+### Checkout approval and safety
+
+1. A checkout request causes the host to call MCP `preview_order`. Genie sends the exact items, total, ETA, delivery context, budget warnings, and expiry. The frontend receives a stage UUID for human approval. The host stores the private commerce confirmation separately.
+2. On a later turn, send an authenticated `/approve` action with that stage UUID. For natural-language approval, send `{"message":"yes","approval_id":"<stage UUID>"}` to the message endpoint. The host validates the phrase, reference, owner, conversation, expiry, and cart version. An unbound yes does not authorize a future preview.
+3. If the preview exceeds the budget or high-value threshold, the initial action produces a fresh stage UUID and an additional-approval event. Display the warning and obtain a separate human response. The host alone exchanges that second response for the commerce approval token before invoking MCP `place_order`.
+4. The host clears a consumed reference before placement. A fresh preview is needed for stale, expired, declined, or invalidated checkouts. The commerce backend independently revalidates the exact order and atomically consumes its own confirmation.
+
+A preview binds the transaction to the cart and price. The later authenticated user action establishes consent. The model cannot invoke placement, obtain an additional approval token, or change trusted state. Cart edits and cancellation need a clear request from the human. Purchase references resolve to a displayed choice, a cart item, or an explicit catalog ID. Genie asks for clarification when the target is ambiguous.
+
+Stored diet and allergen restrictions remain authoritative. Recognized conversational restrictions can narrow the catalog and checkout through MCP. Added allergen exclusions and stricter diets persist in that conversation. Use a new conversation to start with only the account settings. Explicit spending ceilings are enforced before purchase. The catalog describes listed ingredients and does not establish kitchen cross-contact safety.
+
+### SSE
+
+Events contain one JSON object per `data:` line. The response uses `text/event-stream`.
+
+| Event | Data |
+| --- | --- |
+| `message_start` | Conversation ID and turn ID |
+| `tool_start`, `tool_end` | Tool, call ID, safe arguments or concise status and result |
+| `recommendations`, `cart_updated` | Catalog-backed suggestions or the authoritative cart |
+| `order_preview`, `approval_required` | Public preview, stage UUID, stage, and expiry |
+| `approval_invalidated` | Reason the previous preview needs replacement |
+| `order_placed`, `order_status` | Authoritative order snapshot |
+| `text_delta`, `guardrail`, `error` | Display text or safe error code and message |
+| `message_end` | Turn status and metrics |
+
+Use the bearer header from login or the evaluation token endpoint. PowerShell example for a streaming recommendation request:
+
+```powershell
+$base = 'http://127.0.0.1:8000'
+$headers = @{ Authorization = "Bearer $($evaluation.token)" }
+$conversation = Invoke-RestMethod "$base/api/chat/conversations" -Method Post -Headers $headers
+$chatUrl = "$base/api/chat/conversations/$($conversation.id)"
+$body = @{ message = 'Find vegetarian food under 300, no peanuts' } | ConvertTo-Json -Compress
+$body | curl.exe -N "$chatUrl/messages" --header "Authorization: $($headers.Authorization)" --header 'Content-Type: application/json' --data-binary '@-'
+```
+
+Automated Genie tests use deterministic model responses over the real MCP HTTP transport and an isolated disposable PostgreSQL schema. Live provider verification requires a valid API key and tool-capable model. LangGraph 1.3.1 and its companion packages are locked to the compatible Windows runtime in this workspace. [LangGraph state and routing documentation](https://reference.langchain.com/python/langgraph/graph/state/StateGraph)
+
 ## Tests and lint
 
 Use a dedicated local PostgreSQL database whose name starts with `twiggy_test_`. For example, create one with the existing container if needed, then set its URL in the shell.

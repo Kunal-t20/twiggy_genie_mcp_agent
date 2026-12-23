@@ -50,6 +50,23 @@ class Settings(BaseSettings):
         ]
     )
     mcp_allowed_origins: list[AnyHttpUrl] = Field(default_factory=list)
+    genie_provider: Literal["gemini", "groq"] = "gemini"
+    genie_model: str | None = None
+    genie_api_key: SecretStr | None = None
+    genie_mcp_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8000/mcp")
+    genie_model_timeout: float = Field(default=15, gt=0, le=60)
+    genie_tool_timeout: float = Field(default=6, gt=0, le=30)
+    genie_turn_timeout: float = Field(default=45, gt=0, le=120)
+    genie_max_output_tokens: int = Field(default=800, ge=128, le=4096)
+    genie_max_graph_steps: int = Field(default=12, ge=3, le=30)
+    genie_max_tool_calls: int = Field(default=10, ge=1, le=30)
+    genie_max_identical_calls: int = Field(default=2, ge=1, le=5)
+    genie_input_usd_per_million: float | None = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
+    genie_output_usd_per_million: float | None = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
 
     @field_validator("database_url")
     @classmethod
@@ -119,6 +136,20 @@ class Settings(BaseSettings):
     @classmethod
     def validate_mcp_origins(cls, values: list[AnyHttpUrl]) -> list[AnyHttpUrl]:
         return [cls.validate_frontend_url(value) for value in values]
+
+    @field_validator("genie_mcp_url")
+    @classmethod
+    def validate_genie_mcp_url(cls, url: AnyHttpUrl) -> AnyHttpUrl:
+        if not (url.path or "").endswith("/mcp") or any(
+            value is not None
+            for value in (url.username, url.password, url.query, url.fragment)
+        ):
+            raise ValueError(
+                "Genie MCP URL must end with /mcp and contain no user info, query or fragment"
+            )
+        if url.scheme != "https" and url.host not in {*LOOPBACK_HOSTS, "[::1]"}:
+            raise ValueError("Remote Genie MCP connections require HTTPS")
+        return url
 
     @field_validator("dataset_dir")
     @classmethod

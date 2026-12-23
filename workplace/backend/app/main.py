@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from app.agent.llm import ChatProvider
 from app.core.commerce_errors import CommerceError
 from app.core.config import Settings
 from app.db import (
@@ -22,7 +23,7 @@ from app.db import (
 from app.mcp.auth import AuthenticatedMCP
 from app.mcp.server import create_mcp_transport
 from app.models.cart import MAX_QUANTITY
-from app.routes import auth, cart, eval, orders, restaurants, users
+from app.routes import auth, cart, chat, eval, orders, restaurants, users
 from app.routes.commerce_errors import commerce_error
 
 
@@ -68,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title=settings.app_name, debug=settings.debug, lifespan=lifespan)
     app.state.settings = settings
+    app.state.genie_provider = ChatProvider(settings)
 
     async def mcp_dispatch(scope: Scope, receive: Receive, send: Send) -> None:
         await app.state.mcp_transport.handle_request(scope, receive, send)
@@ -85,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(restaurants.router)
     app.include_router(cart.router)
     app.include_router(orders.router)
+    app.include_router(chat.router)
     app.add_exception_handler(CommerceError, commerce_error)
     app.add_middleware(
         CORSMiddleware,
