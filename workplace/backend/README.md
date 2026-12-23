@@ -1,6 +1,6 @@
 # Twiggy + Genie backend
 
-The FastAPI service provides the PostgreSQL catalog, JWT authentication, user preferences, and competition evaluation accounts. Use Python 3.13, uv, and PostgreSQL 16 for local development.
+The FastAPI service provides the PostgreSQL catalog, JWT authentication, user preferences, competition evaluation accounts, and simulated commerce. Use Python 3.13, uv, and PostgreSQL 16 for local development.
 
 ## Run locally
 
@@ -81,6 +81,54 @@ Tune `DATABASE_POOL_SIZE`, `DATABASE_MAX_OVERFLOW`, `DATABASE_POOL_TIMEOUT`, `DA
 The seeder reads `restaurants.json` and `dishes.json` from `DATASET_DIR`, which defaults to the supplied `dataset` directory. Relative overrides are resolved from the backend directory. From another working directory, run `uv --directory <path-to-backend> run --locked python -m scripts.seed_database`.
 
 The importer validates the complete dataset before writing, preserves source IDs, and commits both tables together. It inserts new rows, updates changed rows, skips identical rows, and reports the verified dataset and total table counts. Existing rows outside the dataset are retained. The API starts without ingestion. Restaurant descriptions are stored verbatim and require explicit ORM selection. The 40 evaluation examples are in `dataset/intents.json`.
+
+## Commerce API
+
+Use the bearer header from signup and login or the evaluation token endpoint.
+
+| Method and path | Request | Success |
+| --- | --- | --- |
+| `GET /api/restaurants` | Optional `city`, `name`, `cuisine`, `dish`, `max_price`, `min_rating`, `max_eta_minutes`, `open_only`, `limit`, `offset` | Paginated restaurants with one compatible matching dish and its ETA |
+| `GET /api/restaurants/{restaurant_id}/menu` | Optional `dish`, `max_price`, `limit`, `offset` | Restaurant availability and paginated compatible dishes |
+| `GET /api/cart` | Optional query `budget` | Cart version, itemized totals, budget, and safety issues |
+| `POST /api/cart/items` | `dish_id`, `quantity`, optional `budget` | Cart with the added quantity |
+| `PATCH /api/cart/items/{dish_id}` | `quantity`, optional `budget` | Cart with the replacement quantity |
+| `DELETE /api/cart/items/{dish_id}` | Optional query `budget` | Cart after removing the line |
+| `DELETE /api/cart` | Optional query `budget` | Empty cart |
+| `POST /api/orders/preview` | Optional JSON `budget` | Checkout summary, confirmation ID, cart version, and expiry |
+| `POST /api/orders/confirm` | `confirmation_id` | Additional approval ID bound to that preview |
+| `POST /api/orders/place` | `confirmation_id`, plus `approval_id` when required | `201` with the placed order |
+| `GET /api/orders` | Optional `limit` and `offset` | Paginated order history |
+| `GET /api/orders/{order_id}` | Order UUID | Current order and status history |
+| `POST /api/orders/{order_id}/cancel` | Optional JSON `reason` | Cancelled order or a conflict after dispatch |
+
+Commerce errors use `detail.code` and `detail.message`, with context when relevant. Successful empty searches return an empty `items` list. Search defaults to the account city and open restaurants. It sorts by restaurant rating descending and ID ascending. `min_rating` is the restaurant rating, and the featured dish is the fastest compatible match, with price and dish ID breaking ties. Menu dishes sort by name and ID. A closed restaurant can display its menu, and `is_open` indicates availability.
+
+Search and menu apply the stored diet and allergens in PostgreSQL. The Python guardrails check compatibility on cart changes and checkout using the same dietary rules. They reject unclassified catalog data. Ingredient labels are supplied by the competition dataset. Cross-contact information is unavailable. Catalog responses omit restaurant descriptions.
+
+### Cart, ETA, and checkout
+
+Each user has one cart for a single restaurant. Adding from a different restaurant returns `RESTAURANT_CONFLICT`. Quantities are whole numbers from 1 to 99 per dish. Cart mutations serialize on the user row and advance the version when contents change. Removal and clearing remain available for items that have become incompatible with the profile. All prices come from PostgreSQL. The simulated final total equals the item subtotal.
+
+ETA is an estimate based on Haversine distance, rounded-up travel minutes at `DELIVERY_SPEED_KMH`, `DELIVERY_OVERHEAD_MINUTES`, and preparation time. Multi-item checkout uses the maximum preparation time as an approximation for parallel cooking. If either account coordinate is missing, calculations use the stored city's center and responses set `uses_city_center`.
+
+1. Call `preview_order` and show the restaurant, items, prices, ETA, delivery, and budget warnings to the user. The applicable budget is the lower of the stored default budget and the optional request budget.
+2. Wait for explicit user approval before calling `place_order`. A confirmation ID binds the checkout snapshot and expires after `CONFIRMATION_EXPIRE_MINUTES` (five minutes by default). It establishes which checkout is approved. Evidence of actual user consent comes from the conversation or trusted human interface.
+3. When the total exceeds ₹2,000 or the applicable budget, ask for a separate explicit response that describes the high total or budget overage. After this second approval, call `approve_order` using that confirmation ID, then pass both IDs to `place_order`. The scope is that checkout and its exact total. Reissuing additional approval replaces the preceding approval ID.
+
+Checkout checks current prices, availability, profile restrictions, delivery details, budget, and cart version. Confirmation consumption, order creation, and cart clearing commit together. Prices, item names, and delivery details are snapshotted in order history. Actual payments and delivery are outside the simulation.
+
+### Simulation and service reuse
+
+The order timeline uses the persisted creation time, simulation interval, and any cancellation time. Each interval advances the order one step through PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, and DELIVERED. `ORDER_SIMULATION_STEP_SECONDS` defaults to 15, so dispatch occurs after 45 seconds and delivery after 60 seconds. Cancellation is available until dispatch and stops progression. Tracking projects the same timeline after restarts and leaves persisted order data untouched.
+
+For an MCP adapter, resolve the bearer token through `resolve_authenticated_user`, then call the following services with the resolved user ID and an async SQLAlchemy session.
+
+- `restaurant_service.search_restaurants` and `get_menu`
+- `cart_service.get_cart`, `add_item`, `update_item`, `remove_item`, and `clear_cart`
+- `order_service.preview_order`, `approve_order`, `place_order`, `list_orders`, `get_order`, and `cancel_order`
+
+Use a fresh session or finish the authentication transaction before calling a service that opens its own transaction. Write services own the commit and rollback. Service failures raise `CommerceError` with a code, message, and optional context. The caller owns the human approval interaction.
 
 ## Tests and lint
 

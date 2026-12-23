@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(default=30, ge=1)
     frontend_url: AnyHttpUrl = AnyHttpUrl("http://localhost:5173")
     dataset_dir: Path = BACKEND_DIR / "../../dataset"
+    delivery_speed_kmh: float = Field(default=24, ge=1, le=150)
+    delivery_overhead_minutes: int = Field(default=5, ge=0, le=120)
+    confirmation_expire_minutes: int = Field(default=5, ge=1, le=60)
+    order_simulation_step_seconds: int = Field(default=15, ge=1, le=3600)
 
     @field_validator("database_url")
     @classmethod

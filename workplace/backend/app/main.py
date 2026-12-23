@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.commerce_errors import CommerceError
 from app.core.config import Settings
 from app.db import (
     DATABASE_ERRORS,
@@ -15,7 +16,9 @@ from app.db import (
     database_is_healthy,
     initialize_database,
 )
-from app.routes import auth, eval, users
+from app.models.cart import MAX_QUANTITY
+from app.routes import auth, cart, eval, orders, restaurants, users
+from app.routes.commerce_errors import commerce_error
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -50,23 +53,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(users.router)
     app.include_router(eval.router)
+    app.include_router(restaurants.router)
+    app.include_router(cart.router)
+    app.include_router(orders.router)
+    app.add_exception_handler(CommerceError, commerce_error)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[settings.frontend_origin],
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["*"],
     )
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(
-        _request: Request, error: RequestValidationError
+        request: Request, error: RequestValidationError
     ) -> JSONResponse:
         # Validation errors can contain the raw submitted password or body.
         detail = [
             {field: issue[field] for field in ("type", "loc", "msg")}
             for issue in error.errors()
         ]
+        if request.url.path.startswith(
+            ("/api/cart", "/api/restaurants", "/api/orders")
+        ):
+            if request.url.path.startswith("/api/cart/items") and any(
+                issue["loc"][:2] == ("body", "quantity") for issue in detail
+            ):
+                return await commerce_error(
+                    request,
+                    CommerceError(
+                        "INVALID_QUANTITY",
+                        f"Use a whole-number quantity from 1 to {MAX_QUANTITY}.",
+                    ),
+                )
+            return await commerce_error(
+                request,
+                CommerceError(
+                    "INVALID_REQUEST", "Check the request fields.", errors=detail
+                ),
+            )
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={"detail": detail},
