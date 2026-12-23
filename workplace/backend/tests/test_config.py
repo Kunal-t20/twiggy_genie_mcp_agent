@@ -36,6 +36,12 @@ def test_required_configuration(monkeypatch):
         {"database_pool_size": 0},
         {"environment": "production", "secret_key": "short"},
         {"environment": "production", "database_ssl": "disable"},
+        {
+            "environment": "production",
+            "secret_key": "change-me-to-a-long-random-production-secret",
+        },
+        {"environment": "production", "secret_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"algorithm": "HS384"},
     ],
 )
 def test_invalid_configuration_is_rejected_without_echoing_secrets(overrides):

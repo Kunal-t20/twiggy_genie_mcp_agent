@@ -2,7 +2,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -13,6 +15,7 @@ from app.db import (
     database_is_healthy,
     initialize_database,
 )
+from app.routes import auth, eval, users
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -42,13 +45,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await engine.dispose()
 
     app = FastAPI(title=settings.app_name, debug=settings.debug, lifespan=lifespan)
+    app.state.settings = settings
+
+    app.include_router(auth.router)
+    app.include_router(users.router)
+    app.include_router(eval.router)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[settings.frontend_origin],
         allow_credentials=True,
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST", "PATCH"],
         allow_headers=["*"],
     )
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(
+        _request: Request, error: RequestValidationError
+    ) -> JSONResponse:
+        # Validation errors can contain the raw submitted password or body.
+        detail = [
+            {field: issue[field] for field in ("type", "loc", "msg")}
+            for issue in error.errors()
+        ]
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": detail},
+        )
 
     @app.get("/")
     async def root() -> dict[str, str]:

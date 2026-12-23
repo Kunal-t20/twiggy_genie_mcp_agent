@@ -8,6 +8,7 @@ from sqlalchemy.exc import ArgumentError
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+JWT_SECRET_MIN_BYTES = {"HS256": 32, "HS384": 48, "HS512": 64}
 
 
 class Settings(BaseSettings):
@@ -78,7 +79,7 @@ class Settings(BaseSettings):
             field is not None
             for field in (value.username, value.password, value.query, value.fragment)
         ):
-            raise ValueError("frontend URL must be an HTTP(S) origin")
+            raise ValueError("URL must be an HTTP(S) origin")
         return value
 
     @field_validator("dataset_dir")
@@ -88,10 +89,29 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_environment(self) -> Self:
+        secret = self.secret_key.get_secret_value()
+        minimum_bytes = JWT_SECRET_MIN_BYTES[self.algorithm]
+        if len(secret.encode()) < minimum_bytes:
+            raise ValueError(
+                f"{self.algorithm} JWT secret must be at least {minimum_bytes} bytes"
+            )
         if self.environment == "production":
             self.debug = False
-            if len(self.secret_key.get_secret_value().encode()) < 32:
-                raise ValueError("production JWT secret must be at least 32 bytes")
+            placeholder = secret.strip().lower().replace("_", "-")
+            if len(set(placeholder)) == 1 or placeholder.startswith(
+                (
+                    "change-me",
+                    "changeme",
+                    "replace-me",
+                    "replace-with",
+                    "your-secret",
+                    "development",
+                    "test-secret",
+                )
+            ):
+                raise ValueError(
+                    "production JWT secret must be generated for this environment"
+                )
         if not self.database_uses_tls and (
             self.environment == "production"
             or self.parsed_database_url.host not in LOOPBACK_HOSTS

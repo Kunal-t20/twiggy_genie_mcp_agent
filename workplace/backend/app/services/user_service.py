@@ -1,0 +1,22 @@
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import InvalidAccessToken
+from app.models import User
+from app.repositories.user_repository import update_active_user
+from app.schemas.user import UserProfileUpdate
+
+
+async def update_profile(
+    session: AsyncSession, user: User, request: UserProfileUpdate
+) -> User:
+    if not request:
+        return user
+
+    changes = dict(request)
+    if "diet" in changes:
+        changes["dietary_preference"] = changes.pop("diet")
+    updated = await update_active_user(session, user.id, changes)
+    if updated is None:
+        raise InvalidAccessToken("Invalid access token")
+    await session.commit()
+    return updated

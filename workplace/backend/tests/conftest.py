@@ -5,11 +5,13 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from dotenv import dotenv_values
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 from sqlalchemy import event
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from app import main
 from app.core.config import BACKEND_DIR, LOOPBACK_HOSTS, Settings
 from app.db import create_database_engine
 from scripts.seed_database import load_dataset
@@ -34,7 +36,7 @@ def test_database_settings():
         settings = Settings(
             _env_file=None,
             database_url=value,
-            secret_key="integration-test-secret",
+            secret_key="integration-fixture-signing-material-only",
             environment="test",
         )
     except ValidationError as error:
@@ -87,3 +89,32 @@ async def database_engine(test_database_settings):
                 await connection.execute(DropSchema(schema, cascade=True))
     finally:
         await admin_engine.dispose()
+
+
+@pytest.fixture
+def signup_data():
+    return {
+        "name": "Test Customer",
+        "email": " Tester@Example.COM ",
+        "password": "A synthetic test passphrase",
+        "city": "Pune",
+        "delivery_address": "Test address",
+        "diet": "eggetarian",
+        "allergens": [" Peanut ", "TREE-NUT", "peanut"],
+        "default_budget": 500,
+        "latitude": 18.52,
+        "longitude": 73.86,
+    }
+
+
+@pytest_asyncio.fixture
+async def api_client(monkeypatch, database_engine, test_database_settings):
+    monkeypatch.setattr(
+        main, "create_database_engine", lambda _settings: database_engine
+    )
+    app = main.create_app(test_database_settings)
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        yield client
