@@ -1,0 +1,89 @@
+import os
+import re
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from dotenv import dotenv_values
+from pydantic import ValidationError
+from sqlalchemy import event
+from sqlalchemy.engine import make_url
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+from app.core.config import BACKEND_DIR, LOOPBACK_HOSTS, Settings
+from app.db import create_database_engine
+from scripts.seed_database import load_dataset
+
+
+@pytest.fixture(scope="session")
+def dataset_dir():
+    return (BACKEND_DIR / "../../dataset").resolve()
+
+
+@pytest.fixture(scope="session")
+def dataset(dataset_dir):
+    return load_dataset(dataset_dir)
+
+
+@pytest.fixture
+def test_database_settings():
+    value = os.environ.get("TEST_DATABASE_URL")
+    if not value:
+        pytest.skip("Set TEST_DATABASE_URL to a dedicated local twiggy_test_* database")
+    try:
+        settings = Settings(
+            _env_file=None,
+            database_url=value,
+            secret_key="integration-test-secret",
+            environment="test",
+        )
+    except ValidationError as error:
+        pytest.fail(f"Invalid TEST_DATABASE_URL\n{error}", pytrace=False)
+    url = settings.async_database_url
+    if url.host not in LOOPBACK_HOSTS or not re.fullmatch(
+        r"twiggy_test_[a-z0-9_]+", url.database
+    ):
+        pytest.fail(
+            "TEST_DATABASE_URL must target a local twiggy_test_* database",
+            pytrace=False,
+        )
+
+    development_urls = (
+        os.environ.get("DATABASE_URL"),
+        dotenv_values(BACKEND_DIR / ".env").get("DATABASE_URL"),
+    )
+    if any(
+        value and make_url(value).database == url.database for value in development_urls
+    ):
+        pytest.fail(
+            "TEST_DATABASE_URL matches a configured application database", pytrace=False
+        )
+    return settings
+
+
+@pytest_asyncio.fixture
+async def database_engine(test_database_settings):
+    schema = f"phase1_{uuid4().hex}"
+    admin_engine = create_database_engine(test_database_settings)
+    engine = create_database_engine(test_database_settings)
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def set_test_schema(connection, _record):
+        cursor = connection.cursor()
+        try:
+            cursor.execute(f"SET search_path TO {schema}")
+        finally:
+            cursor.close()
+        connection.commit()
+
+    try:
+        async with admin_engine.begin() as connection:
+            await connection.execute(CreateSchema(schema))
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
+            async with admin_engine.begin() as connection:
+                await connection.execute(DropSchema(schema, cascade=True))
+    finally:
+        await admin_engine.dispose()

@@ -1,0 +1,125 @@
+from pathlib import Path
+from typing import Literal, Self
+
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    app_name: str = Field(default="Twiggy + Genie", min_length=1)
+    environment: Literal["development", "test", "production"] = "development"
+    debug: bool = False
+    database_url: SecretStr
+    database_ssl: Literal["auto", "disable", "verify-full"] = "auto"
+    database_pool_size: int = Field(default=5, ge=1)
+    database_max_overflow: int = Field(default=2, ge=0)
+    database_pool_timeout: float = Field(default=5, gt=0, allow_inf_nan=False)
+    database_pool_recycle: int = Field(default=300, ge=1)
+    database_connect_timeout: float = Field(default=5, gt=0, allow_inf_nan=False)
+    secret_key: SecretStr
+    algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
+    access_token_expire_minutes: int = Field(default=30, ge=1)
+    frontend_url: AnyHttpUrl = AnyHttpUrl("http://localhost:5173")
+    dataset_dir: Path = BACKEND_DIR / "../../dataset"
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: SecretStr) -> SecretStr:
+        try:
+            url = make_url(value.get_secret_value())
+        except (ArgumentError, ValueError):
+            raise ValueError("database URL must be a valid PostgreSQL URL") from None
+
+        if (
+            url.drivername not in {"postgres", "postgresql", "postgresql+asyncpg"}
+            or not all((url.username, url.host, url.database))
+            or (url.port is not None and not 1 <= url.port <= 65535)
+        ):
+            raise ValueError(
+                "database URL requires PostgreSQL, a username, host and database"
+            )
+        if url.query.keys() - {"sslmode", "channel_binding"}:
+            raise ValueError(
+                "database URL supports only sslmode and channel_binding options"
+            )
+        if url.query.get("sslmode") not in {None, "disable", "require", "verify-full"}:
+            raise ValueError(
+                "database URL sslmode must be disable, require or verify-full"
+            )
+        if url.query.get("channel_binding") not in {None, "require"}:
+            raise ValueError(
+                "database URL channel_binding must be require when supplied"
+            )
+        return value
+
+    @field_validator("secret_key")
+    @classmethod
+    def validate_secret_key(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("JWT secret must be non-empty")
+        return value
+
+    @field_validator("frontend_url")
+    @classmethod
+    def validate_frontend_url(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        if value.path not in {None, "/"} or any(
+            field is not None
+            for field in (value.username, value.password, value.query, value.fragment)
+        ):
+            raise ValueError("frontend URL must be an HTTP(S) origin")
+        return value
+
+    @field_validator("dataset_dir")
+    @classmethod
+    def resolve_dataset_directory(cls, value: Path) -> Path:
+        return (BACKEND_DIR / value).resolve()
+
+    @model_validator(mode="after")
+    def validate_environment(self) -> Self:
+        if self.environment == "production":
+            self.debug = False
+            if len(self.secret_key.get_secret_value().encode()) < 32:
+                raise ValueError("production JWT secret must be at least 32 bytes")
+        if not self.database_uses_tls and (
+            self.environment == "production"
+            or self.parsed_database_url.host not in LOOPBACK_HOSTS
+        ):
+            raise ValueError(
+                "verified database TLS is required outside local development or tests"
+            )
+        return self
+
+    @property
+    def parsed_database_url(self) -> URL:
+        return make_url(self.database_url.get_secret_value())
+
+    @property
+    def async_database_url(self) -> URL:
+        return self.parsed_database_url.set(
+            drivername="postgresql+asyncpg"
+        ).difference_update_query(["sslmode", "channel_binding"])
+
+    @property
+    def database_uses_tls(self) -> bool:
+        if self.database_ssl != "auto":
+            return self.database_ssl == "verify-full"
+        url = self.parsed_database_url
+        if url.query.get("sslmode") is not None:
+            return url.query["sslmode"] != "disable"
+        return self.environment == "production" or url.host not in LOOPBACK_HOSTS
+
+    @property
+    def frontend_origin(self) -> str:
+        return str(self.frontend_url).rstrip("/")
