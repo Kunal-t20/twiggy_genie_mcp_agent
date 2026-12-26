@@ -132,7 +132,26 @@ async def seed_table(
     )
 
 
-async def seed_database(engine: AsyncEngine, dataset: Dataset) -> dict[str, SeedResult]:
+async def verify_catalog(connection: AsyncConnection, dataset: Dataset) -> None:
+    for model, expected in ((Restaurant, dataset.restaurants), (Dish, dataset.dishes)):
+        actual_ids = set(await connection.scalars(select(model.id)))
+        if actual_ids != {record.id for record in expected}:
+            raise DatasetError(
+                f"{model.__tablename__}: catalog IDs differ from the dataset"
+            )
+    orphan_count = await connection.scalar(
+        select(func.count())
+        .select_from(Dish)
+        .outerjoin(Restaurant, Dish.restaurant_id == Restaurant.id)
+        .where(Restaurant.id.is_(None))
+    )
+    if orphan_count != 0:
+        raise DatasetError("Catalog contains orphaned dishes")
+
+
+async def seed_database(
+    engine: AsyncEngine, dataset: Dataset, *, require_exact: bool = False
+) -> dict[str, SeedResult]:
     await initialize_database(engine)
     async with engine.begin() as connection:
         # Keep the comparison and upsert consistent across concurrent writers.
@@ -143,6 +162,8 @@ async def seed_database(engine: AsyncEngine, dataset: Dataset) -> dict[str, Seed
             connection, Restaurant.__table__, dataset.restaurants
         )
         dishes = await seed_table(connection, Dish.__table__, dataset.dishes)
+        if require_exact:
+            await verify_catalog(connection, dataset)
     return {"restaurants": restaurants, "dishes": dishes}
 
 

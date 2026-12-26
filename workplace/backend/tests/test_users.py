@@ -144,3 +144,25 @@ async def test_invalid_evaluation_requests_create_no_users(api_client, database_
         assert response.status_code == 422
     async with database_engine.connect() as connection:
         assert await connection.scalar(select(func.count()).select_from(User)) == 0
+
+
+@pytest.mark.asyncio
+async def test_production_eval_control_keeps_token_contract(api_client, monkeypatch):
+    app = api_client._transport.app
+    monkeypatch.setattr(app.state.settings, "eval_token_requests_per_minute", 2)
+    current_time = 100.0
+    monkeypatch.setattr("app.routes.eval.monotonic", lambda: current_time)
+
+    for _ in range(2):
+        accepted = await api_client.post("/api/eval/token", json=EVAL_REQUEST)
+        assert accepted.status_code == 200 and set(accepted.json()) == {"token"}
+        assert accepted.headers["Cache-Control"] == "no-store"
+    rejected = await api_client.post(
+        "/api/eval/token", json=EVAL_REQUEST, headers={"X-Forwarded-For": "192.0.2.10"}
+    )
+    assert rejected.status_code == 429 and rejected.headers["Retry-After"] == "60"
+    assert rejected.headers["Cache-Control"] == "no-store"
+    current_time += 60
+    assert (
+        await api_client.post("/api/eval/token", json=EVAL_REQUEST)
+    ).status_code == 200

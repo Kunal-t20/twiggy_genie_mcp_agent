@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload, undefer
 
 from app.db import database_is_healthy, initialize_database
 from app.models import Dish, Restaurant, User
-from scripts.seed_database import SeedResult, seed_database
+from scripts.seed_database import DatasetError, SeedResult, seed_database
 
 
 @pytest.mark.asyncio
@@ -108,3 +108,40 @@ async def test_seeding_counts_relationships_updates_and_rolls_back(
                 select(Restaurant.name).where(Restaurant.id == edited_restaurant.id)
             )
             assert name == edited_restaurant.name
+
+
+@pytest.mark.asyncio
+async def test_production_seed_verifies_exact_ids_and_rolls_back(
+    database_engine, dataset
+):
+    first = await seed_database(database_engine, dataset, require_exact=True)
+    assert first["restaurants"].inserted == 120
+    assert first["dishes"].inserted == 3_000
+    second = await seed_database(database_engine, dataset, require_exact=True)
+    assert second["restaurants"] == SeedResult(0, 0, 120, 120, 120)
+    assert second["dishes"] == SeedResult(0, 0, 3_000, 3_000, 3_000)
+
+    record = dataset.restaurants[0]
+    async with database_engine.begin() as connection:
+        await connection.execute(
+            insert(Restaurant), [record.model_dump() | {"id": "R999"}]
+        )
+    pending = replace(
+        dataset,
+        restaurants=[
+            record.model_copy(update={"name": "Uncommitted change"}),
+            *dataset.restaurants[1:],
+        ],
+    )
+    with pytest.raises(DatasetError, match="catalog IDs differ"):
+        await seed_database(database_engine, pending, require_exact=True)
+    async with database_engine.connect() as connection:
+        assert (
+            await connection.scalar(select(func.count()).select_from(Restaurant)) == 121
+        )
+        assert (
+            await connection.scalar(
+                select(Restaurant.name).where(Restaurant.id == record.id)
+            )
+            == record.name
+        )

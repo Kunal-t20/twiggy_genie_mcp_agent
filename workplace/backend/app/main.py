@@ -1,3 +1,4 @@
+from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -8,6 +9,7 @@ from fastapi.responses import JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
@@ -50,7 +52,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_database_engine(settings)
         try:
             try:
-                await initialize_database(engine)
+                if settings.database_initialize_on_startup:
+                    await initialize_database(engine)
             except DATABASE_ERRORS as error:
                 raise RuntimeError(
                     f"Database initialization failed ({type(error).__name__}). "
@@ -69,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title=settings.app_name, debug=settings.debug, lifespan=lifespan)
     app.state.settings = settings
+    app.state.eval_token_requests = deque()
     app.state.genie_provider = ChatProvider(settings)
 
     async def mcp_dispatch(scope: Scope, receive: Receive, send: Send) -> None:
@@ -96,6 +100,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["*"],
     )
+
+    if settings.allowed_hosts:
+        app.add_middleware(
+            TrustedHostMiddleware,
+            allowed_hosts=settings.allowed_hosts,
+            www_redirect=False,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(

@@ -8,6 +8,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_DATASET_DIR = BACKEND_DIR / "../../dataset"
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 JWT_SECRET_MIN_BYTES = {"HS256": 32, "HS384": 48, "HS512": 64}
 
@@ -25,6 +26,7 @@ class Settings(BaseSettings):
     debug: bool = False
     database_url: SecretStr
     database_ssl: Literal["auto", "disable", "verify-full"] = "auto"
+    database_initialize_on_startup: bool = True
     database_pool_size: int = Field(default=5, ge=1)
     database_max_overflow: int = Field(default=2, ge=0)
     database_pool_timeout: float = Field(default=5, gt=0, allow_inf_nan=False)
@@ -34,7 +36,9 @@ class Settings(BaseSettings):
     algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
     access_token_expire_minutes: int = Field(default=30, ge=1)
     frontend_url: AnyHttpUrl = AnyHttpUrl("http://localhost:5173")
-    dataset_dir: Path = BACKEND_DIR / "../../dataset"
+    dataset_dir: Path = DEFAULT_DATASET_DIR
+    allowed_hosts: list[str] = Field(default_factory=list)
+    eval_token_requests_per_minute: int = Field(default=0, ge=0, le=1_000)
     delivery_speed_kmh: float = Field(default=24, ge=1, le=150)
     delivery_overhead_minutes: int = Field(default=5, ge=0, le=120)
     confirmation_expire_minutes: int = Field(default=5, ge=1, le=60)
@@ -114,6 +118,16 @@ class Settings(BaseSettings):
         ):
             raise ValueError("URL must be an HTTP(S) origin")
         return value
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def validate_http_hosts(cls, values: list[str]) -> list[str]:
+        for value in values:
+            if not re.fullmatch(r"[A-Za-z0-9.-]+", value):
+                raise ValueError(
+                    "HTTP allowed hosts must be exact DNS names or IPv4 addresses"
+                )
+        return values
 
     @field_validator("mcp_allowed_hosts")
     @classmethod
