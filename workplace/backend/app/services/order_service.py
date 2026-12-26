@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from datetime import datetime
 from uuid import UUID
 
@@ -7,7 +8,7 @@ from app.core.commerce_errors import CommerceError
 from app.core.config import Settings
 from app.guardrails.budget import HIGH_VALUE_THRESHOLD, check_budget
 from app.guardrails.validator import (
-    user_restrictions,
+    DishRestrictions,
     validate_dish,
     validate_restaurant_open,
     validate_selection_totals,
@@ -41,6 +42,7 @@ from app.services.confirmation_service import (
 )
 from app.services.eta_service import delivery_details, estimate_eta
 from app.services.order_simulator import cancellation_eligible, status_history, utc_now
+from app.services.ordering_safety import ordering_restrictions, require_resolved
 from app.services.user_service import require_commerce_user
 
 
@@ -51,14 +53,15 @@ async def _checkout(
     budget: int | None,
     settings: Settings,
     limits: SelectionLimits | None = None,
-) -> CheckoutSummary:
+) -> tuple[CheckoutSummary, DishRestrictions]:
     lines = await cart_lines(session, user.id, lock_catalog=True)
     if cart is None or not lines:
         raise CommerceError(
             "EMPTY_CART", "Add at least one dish before previewing your order."
         )
 
-    restrictions = user_restrictions(user, limits)
+    restrictions, unresolved = await ordering_restrictions(session, user, limits)
+    require_resolved(unresolved)
     restaurant = lines[0][2]
     validate_restaurant_open(restaurant)
     for _, dish, item_restaurant in lines:
@@ -90,7 +93,7 @@ async def _checkout(
         eta=eta,
         additional_confirmation_required=bool(warnings),
         warnings=warnings,
-    )
+    ), restrictions
 
 
 async def preview_order(
@@ -104,7 +107,7 @@ async def preview_order(
     async with session.begin():
         user = await require_commerce_user(session, user_id, lock=True)
         cart = await find_cart(session, user_id)
-        summary = await _checkout(session, user, cart, budget, settings, limits)
+        summary, safety = await _checkout(session, user, cart, budget, settings, limits)
         token, record = create_confirmation(
             session,
             user_id,
@@ -113,11 +116,12 @@ async def preview_order(
             utc_now(),
             settings.confirmation_expire_minutes,
         )
+        record.snapshot = {
+            **record.snapshot,
+            "effective_safety": {**asdict(safety), "allergens": list(safety.allergens)},
+        }
         if limits is not None:
-            record.snapshot = {
-                **record.snapshot,
-                "selection_limits": limits.model_dump(mode="json"),
-            }
+            record.snapshot["selection_limits"] = limits.model_dump(mode="json")
         return OrderPreview(
             **summary.model_dump(),
             confirmation_id=token,
@@ -139,10 +143,14 @@ async def _revalidate_checkout(
     previous = CheckoutSummary.model_validate(record.snapshot)
     extra = record.snapshot.get("selection_limits")
     limits = SelectionLimits.model_validate(extra) if extra is not None else None
-    summary = await _checkout(
+    summary, safety = await _checkout(
         session, user, cart, previous.budget.requested_budget, settings, limits
     )
-    if summary != previous:
+    prior_safety = record.snapshot.get("effective_safety")
+    if summary != previous or (
+        prior_safety is not None
+        and prior_safety != {**asdict(safety), "allergens": list(safety.allergens)}
+    ):
         raise CommerceError(
             "CART_CHANGED",
             "Checkout details changed. Review a new preview before ordering.",

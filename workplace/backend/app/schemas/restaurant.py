@@ -2,6 +2,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from app.schemas.dataset import DishId
 from app.schemas.user import Allergens, Budget, City, Diet
 
 FilterText = Annotated[
@@ -28,6 +29,7 @@ class SelectionLimits(BaseModel):
     max_price: MaxPrice | None = None
     max_eta_minutes: int | None = Field(default=None, ge=1, le=100_000)
     min_spice_level: int | None = Field(default=None, ge=0, le=5)
+    exclude_dish_ids: list[DishId] = Field(default_factory=list, max_length=5)
 
 
 class RestaurantFilters(PageQuery):

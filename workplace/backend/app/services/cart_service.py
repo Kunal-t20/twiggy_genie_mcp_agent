@@ -6,7 +6,7 @@ from app.core.commerce_errors import CommerceError
 from app.core.config import Settings
 from app.guardrails.budget import check_budget
 from app.guardrails.validator import (
-    user_restrictions,
+    DishRestrictions,
     validate_dish,
     validate_restaurant_open,
     validate_selection_totals,
@@ -23,6 +23,7 @@ from app.repositories.restaurant_repository import get_dish_for_cart
 from app.schemas.cart import CartIssue, CartView, LineItem
 from app.schemas.restaurant import RestaurantSummary, SelectionLimits
 from app.services.eta_service import delivery_details, estimate_eta
+from app.services.ordering_safety import ordering_restrictions, require_resolved
 from app.services.user_service import require_commerce_user
 
 
@@ -39,16 +40,24 @@ def line_items(lines: list[CartLine]) -> list[LineItem]:
     ]
 
 
-def _view(
-    user: User, cart: Cart | None, lines: list[CartLine], budget: int | None
+async def _view(
+    session: AsyncSession,
+    user: User,
+    cart: Cart | None,
+    lines: list[CartLine],
+    budget: int | None,
+    restrictions: DishRestrictions | None = None,
 ) -> CartView:
+    shared, unresolved = await ordering_restrictions(session, user)
+    effective = restrictions or shared
     items = line_items(lines)
     total = sum(item.line_total for item in items)
     issues = []
     for _, dish, restaurant in lines:
         try:
             validate_restaurant_open(restaurant)
-            validate_dish(user_restrictions(user), dish)
+            require_resolved(unresolved)
+            validate_dish(effective, dish)
         except CommerceError as error:
             issues.append(
                 CartIssue(code=error.code, message=error.message, dish_id=dish.id)
@@ -69,7 +78,8 @@ async def get_cart(
 ) -> CartView:
     async with session.begin():
         user = await require_commerce_user(session, user_id, lock=True)
-        return _view(
+        return await _view(
+            session,
             user,
             await find_cart(session, user_id),
             await cart_lines(session, user_id),
@@ -98,7 +108,8 @@ async def _change_item(
     _check_quantity(quantity)
     async with session.begin():
         user = await require_commerce_user(session, user_id, lock=True)
-        restrictions = user_restrictions(user, limits)
+        restrictions, unresolved = await ordering_restrictions(session, user, limits)
+        require_resolved(unresolved)
         cart = await find_cart(session, user_id)
         lines = await cart_lines(session, user_id, lock_catalog=True)
         match = next((line for line in lines if line[0].dish_id == dish_id), None)
@@ -135,7 +146,7 @@ async def _change_item(
             validate_restaurant_open(restaurant)
             validate_dish(restrictions, dish, limits)
         current_lines = await cart_lines(session, user_id)
-        view = _view(user, cart, current_lines, budget)
+        view = await _view(session, user, cart, current_lines, budget, restrictions)
         if limits is not None:
             eta = None
             if (
@@ -208,7 +219,8 @@ async def remove_item(
             if line[0].dish_id == dish_id:
                 await session.delete(line[0])
                 cart.version += 1
-                return _view(
+                return await _view(
+                    session,
                     user,
                     cart,
                     [remaining for remaining in lines if remaining is not line],
@@ -225,4 +237,4 @@ async def clear_cart(
         cart = await find_cart(session, user_id)
         if cart and await cart_lines(session, user_id):
             await clear_cart_items(session, cart)
-        return _view(user, cart, [], budget)
+        return await _view(session, user, cart, [], budget)

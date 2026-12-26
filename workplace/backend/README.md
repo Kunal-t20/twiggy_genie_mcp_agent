@@ -162,6 +162,14 @@ Use `tools/list` for the full JSON Schemas. Tool failures have `isError: true` w
 
 Generic MCP clients are responsible for collecting genuine approval before placement. For a future first-party Genie app, hold the bearer credential in the trusted host adapter. Bind the presented preview and pending approval to the authenticated account, the exact confirmation ID, the total, and the expiry. Accept a one-time user interface confirmation through an authenticated first-party action. For high totals or budget overages, record a separate explicit action tied to that same preview, call the REST approval endpoint from the host, and inject the returned approval token only into the authorized placement call. The agent should propose the tool call while the host checks and consumes the user action before dispatch.
 
+### Recipient restrictions and the shared cart
+
+Genie saves temporary diet and allergen restrictions in the conversation. Because the account has one cart, active restrictions from its conversations also apply to REST and MCP catalog and commerce requests. Saved profile preferences stay authoritative. Changing cuisine, quantity, or budget keeps recipient safety restrictions in effect.
+
+If an allergy declaration cannot be resolved to catalog labels, Genie asks for the supported allergens and blocks ordering until the uncertainty is resolved. In the same conversation, state the complete list using “The only allergies are …”. Existing known exclusions stay in effect. If the recipient changes, clear the cart deliberately and send `Reset ordering restrictions` in the conversation whose temporary restrictions should end. Other conversations and saved profile restrictions still apply. Cart issues flag incompatible items for deliberate removal.
+
+New checkout previews bind the effective safety restrictions in the existing confirmation snapshot. When a new chat restriction changes, existing cart confirmations become stale. Older confirmation records remain readable and are revalidated against current restrictions. Catalog allergen labels cannot establish kitchen cross-contact safety.
+
 ### Local verification with the SDK or MCP Inspector
 
 For a disposable run, set `TEST_DATABASE_URL` to your dedicated `twiggy_test_*` PostgreSQL database as described below. In the server shell use that URL for the app, seed it, and start Uvicorn.

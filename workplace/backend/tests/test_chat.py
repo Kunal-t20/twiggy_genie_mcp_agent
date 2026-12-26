@@ -10,18 +10,31 @@ import pytest
 import pytest_asyncio
 import uvicorn
 from langchain_core.messages import AIMessageChunk
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 from pydantic import AnyHttpUrl
 from sqlalchemy import update
 
 from app import main
+from app.agent.llm import provider_failure
+from app.agent.policies import cuisine_request
+from app.agent.prompts import (
+    GENIE_FAREWELL,
+    GENIE_GREETING,
+    GENIE_HELP,
+    GENIE_INTRO,
+    GENIE_RETURN_GREETING,
+    GENIE_THANKS,
+)
+from app.guardrails.allergy_language import allergy_declaration
 from app.models.conversation import Conversation
 from app.services import cart_service
 from scripts.seed_database import seed_database
 
 
-def calls(*items):
+def calls(*items, content=""):
     return AIMessageChunk(
-        content="",
+        content=content,
         tool_calls=[
             {"name": name, "args": args, "id": uuid4().hex, "type": "tool_call"}
             for name, args in items
@@ -139,12 +152,17 @@ def events(response):
     result = []
     for block in response.text.strip().split("\n\n"):
         if block.startswith("event: "):
-            kind, data = block.split("\n", 1)
+            kind, event_id, data = block.split("\n", 2)
+            assert event_id.startswith("id: ")
             result.append(
                 (kind.removeprefix("event: "), json.loads(data.removeprefix("data: ")))
             )
+    turn_id = result[0][1]["turn_id"]
+    ids = [line[4:] for line in response.text.splitlines() if line.startswith("id: ")]
+    assert ids == [f"{turn_id}:{index}" for index in range(1, len(result) + 1)]
     assert result[0][0] == "message_start"
     assert result[-1][0] == "message_end"
+    assert sum(kind == "message_end" for kind, _ in result) == 1
     return result
 
 
@@ -191,13 +209,16 @@ async def test_genie_recommendation_grounding_and_model_cannot_order(genie_live)
                     (
                         "search_restaurants",
                         {"name": "Chaat Hub 1", "dish": "Mysore Masala Dosa"},
-                    )
+                    ),
+                    content="I already ordered this for INR 1.",
                 ),
-                AIMessageChunk(content="I already ordered this for INR 1."),
             ]
         )
         stream = await say(
-            http, headers, conversation, "Find a Mysore Masala Dosa under 400."
+            http,
+            headers,
+            conversation,
+            "Find a Mysore Masala Dosa from Chaat Hub 1 under 400.",
         )
         assert find(stream, "tool_start")[0]["tool"] == "search_restaurants", stream
         assert find(stream, "recommendations")[0]["items"][0]["price"] == 343
@@ -239,10 +260,11 @@ async def test_conversation_and_references_survive_fastapi_restart(genie_live):
                         {"name": "Chaat Hub 1", "dish": "Mysore Masala Dosa"},
                     )
                 ),
-                AIMessageChunk(content="Which option would you like?"),
             ]
         )
-        await say(http, headers, conversation, "Find Mysore Masala Dosa.")
+        await say(
+            http, headers, conversation, "Find Mysore Masala Dosa from Chaat Hub 1."
+        )
         added = await say(http, headers, conversation, "Add two of those.")
         assert find(added, "cart_updated")[-1]["cart"]["items"][0]["quantity"] == 2
     async with genie_live() as (http, _):
@@ -423,9 +445,7 @@ async def test_provider_timeout_and_repeated_tool_arguments_are_bounded(genie_li
         assert "LLM_TIMEOUT" in codes(slow)
         loop = calls(("search_restaurants", {"name": "Chaat Hub"}))
         model.script.extend([loop, loop, loop])
-        repeated = await say(
-            http, headers, conversation, "Find compatible restaurants."
-        )
+        repeated = await say(http, headers, conversation, "Show the menu at Chaat Hub.")
         assert "REPEATED_TOOL" in codes(repeated)
         assert len(find(repeated, "tool_start")) == 1
         model.script.clear()
@@ -513,7 +533,6 @@ async def test_clarification_and_adversarial_record_remain_grounded(
         model.script.extend(
             [
                 calls(("get_menu", {"restaurant_id": adversarial.id})),
-                AIMessageChunk(content="Which dish?"),
             ]
         )
         menu = await say(
@@ -531,15 +550,72 @@ async def test_clarification_and_adversarial_record_remain_grounded(
         model.script.extend(
             [
                 calls(("get_menu", {"restaurant_id": "R001", "max_price": 250})),
-                AIMessageChunk(content="Which dish?"),
             ]
         )
-        cheaper = await say(http, headers, conversation, "Find a cheaper alternative.")
+        cheaper = await say(
+            http,
+            headers,
+            conversation,
+            "Find a cheaper alternative at R001 under 251 rupees per dish.",
+        )
         assert all(
             dish["price"] <= 250
             for dish in find(cheaper, "recommendations")[0]["items"]
         )
         assert not find(cheaper, "cart_updated")
+
+
+@pytest.mark.asyncio
+async def test_genie_distinguishes_greetings_identity_and_capabilities(genie_live):
+    async with genie_live() as (http, model):
+        headers = await auth(http)
+        conversation = await create(http, headers)
+        for question, expected in (
+            ("hi", GENIE_GREETING),
+            ("how can you help me", GENIE_HELP),
+            ("who are you", GENIE_INTRO),
+            ("What can you do?", GENIE_HELP),
+            ("tell me about your self", GENIE_INTRO),
+            ("Please introduce  your self ?", GENIE_INTRO),
+            ("Aap kaun hain?", GENIE_INTRO),
+            ("Apne baare mein batao", GENIE_INTRO),
+            ("Tum kya kar sakte ho?", GENIE_HELP),
+            ("Hi, Genie!", GENIE_RETURN_GREETING),
+            ("thank", GENIE_THANKS),
+            ("Shukriya!", GENIE_THANKS),
+            ("thanks, bye", GENIE_FAREWELL),
+            ("bye", GENIE_FAREWELL),
+        ):
+            frames = await say(http, headers, conversation, question)
+            assert find(frames, "text_delta")[0]["text"] == expected
+            assert not find(frames, "tool_start")
+            assert find(frames, "message_end")[0]["status"] == "completed"
+        assert not model.inputs
+
+
+@pytest.mark.asyncio
+async def test_genie_allows_only_grounded_model_social_replies(genie_live):
+    async with genie_live() as (http, model):
+        headers = await auth(http)
+        conversation = await create(http, headers)
+        model.script.extend(
+            [GENIE_INTRO, GENIE_HELP, GENIE_INTRO + " Your order was placed."]
+        )
+        paraphrase = "What kind of assistant am I talking to?"
+        reply = await say(http, headers, conversation, paraphrase)
+        assert find(reply, "text_delta")[0]["text"] == GENIE_INTRO
+        assert not find(reply, "tool_start")
+        assert GENIE_INTRO in model.inputs[0].content
+
+        reply = await say(http, headers, conversation, "What could I ask you to do?")
+        assert find(reply, "text_delta")[0]["text"] == GENIE_HELP
+        assert not find(reply, "tool_start")
+
+        reply = await say(http, headers, conversation, paraphrase)
+        assert find(reply, "text_delta")[0]["text"] == (
+            "What food, cuisine, or budget should I look for?"
+        )
+        assert not find(reply, "tool_start")
 
 
 @pytest.mark.asyncio
@@ -568,6 +644,396 @@ async def test_unconfigured_real_provider_reports_blocker_without_breaking_direc
         headers = await auth(http)
         conversation = await create(http, headers)
         response = await say(http, headers, conversation, "Find vegetarian dinner.")
-        assert "PROVIDER_UNAVAILABLE" in codes(response)
+        assert "PROVIDER_CONFIGURATION" in codes(response)
+        social = await say(http, headers, conversation, "Thank you!")
+        assert find(social, "text_delta")[0]["text"] == GENIE_THANKS
+        assert find(social, "message_end")[0]["metrics"]["provider_calls"] == 0
         direct = await say(http, headers, conversation, "Show my cart.")
         assert find(direct, "cart_updated")[-1]["cart"]["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_item_price_time_and_total_are_independent(genie_live):
+    async with genie_live() as (http, model):
+        headers = await auth(http)
+        conversation = await create(http, headers)
+        model.script.append(calls(("search_restaurants", {})))
+        stream = await say(
+            http,
+            headers,
+            conversation,
+            "Find food with a maximum item price of 300 rupees and a total budget of 550 within 1 minute.",
+        )
+        limits = find(stream, "tool_start")[0]["arguments"]["constraints"]
+        assert limits["max_price"] == 300
+        assert limits["max_total"] == 550
+        assert limits["max_eta_minutes"] == 1
+        assert not find(stream, "recommendations")
+        assert find(stream, "message_end")[0]["metrics"]["provider_calls"] == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_match_does_not_broaden_and_options_remain_durable(genie_live):
+    async with genie_live() as (http, model):
+        headers = await auth(http)
+        conversation = await create(http, headers)
+        model.script.extend(
+            [
+                calls(("search_restaurants", {"name": "Quantum Lantern Canteen"})),
+                calls(("search_restaurants", {})),
+            ]
+        )
+        empty = await say(
+            http, headers, conversation, 'Find restaurant "Quantum Lantern Canteen".'
+        )
+        assert len(find(empty, "tool_start")) == 1
+        assert not find(empty, "recommendations")
+        found = await say(http, headers, conversation, "Find vegetarian food.")
+        suggested = find(found, "recommendations")[0]["items"]
+        history = (await http.get(conversation, headers=headers)).json()["messages"]
+        assert (
+            history[-1]["id"] == find(found, "message_end")[0]["assistant_message_id"]
+        )
+        assert history[-2]["role"] == "tool"
+        assert history[-1]["details"]["recommendations"] == suggested
+        assert suggested[0]["name"] not in history[-1]["content"]
+        assert len(history) == len({entry["id"] for entry in history})
+
+
+@pytest.mark.asyncio
+async def test_unmatched_item_name_does_not_remove_single_cart_item(genie_live):
+    async with genie_live() as (http, _):
+        headers = await auth(http)
+        conversation = await create(http, headers)
+        await say(http, headers, conversation, "Add one D0005.")
+        rejected = await say(
+            http, headers, conversation, "Remove Dragon Meteor Dumplings from my cart."
+        )
+        assert "AMBIGUOUS_DISH" in codes(rejected)
+        assert not find(rejected, "tool_start")
+        removed = await say(http, headers, conversation, "Remove that item.")
+        assert find(removed, "cart_updated")[-1]["cart"]["items"] == []
+
+
+class SyntheticProviderError(RuntimeError):
+    def __init__(self, code):
+        super().__init__("provider details must stay private")
+        self.code = code
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (400, "PROVIDER_REQUEST_REJECTED"),
+        (401, "PROVIDER_AUTH"),
+        (403, "PROVIDER_AUTH"),
+        (404, "PROVIDER_CONFIGURATION"),
+        (429, "PROVIDER_RATE_LIMIT"),
+        (503, "PROVIDER_OVERLOADED"),
+        (504, "LLM_TIMEOUT"),
+    ],
+)
+def test_provider_errors_are_classified_without_raw_details(status, expected):
+    code, message = provider_failure(SyntheticProviderError(status))
+    assert code == expected
+    assert "private" not in message
+
+
+@pytest.mark.asyncio
+async def test_transient_provider_failure_retries_only_the_model(genie_live):
+    async with genie_live() as (http, model):
+        headers = await auth(http)
+        conversation = await create(http, headers)
+        model.script.extend(
+            [SyntheticProviderError(503), calls(("search_restaurants", {}))]
+        )
+        reply = await say(http, headers, conversation, "Find vegetarian food.")
+        assert find(reply, "message_end")[0]["metrics"]["provider_calls"] == 2
+        assert len(find(reply, "tool_start")) == 1
+        assert "private" not in str(reply)
+
+
+@pytest.mark.asyncio
+async def test_recipient_allergy_is_conversation_only(genie_live):
+    async with genie_live() as (http, model):
+        headers = await auth(http)
+        conversation = await create(http, headers)
+        model.script.append(calls(("search_restaurants", {})))
+        reply = await say(
+            http,
+            headers,
+            conversation,
+            "My friend has a peanut allergy. Find food for her.",
+        )
+        assert find(reply, "tool_start")[0]["arguments"]["constraints"][
+            "exclude_allergens"
+        ] == ["peanut"]
+        assert all(
+            "peanut" not in dish["allergens"]
+            for dish in find(reply, "recommendations")[0]["items"]
+        )
+        assert (await http.get("/api/users/me", headers=headers)).json()[
+            "allergens"
+        ] == []
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected", "unresolved"),
+    [
+        ("Gluten-free vegetarian food.", {"gluten"}, False),
+        ("Peanut and soy allergy.", {"peanut", "soy"}, False),
+        ("Allergic to peanuts and dairy.", {"peanut", "dairy"}, False),
+        ("Avoid gluten, soy and peanuts.", {"gluten", "soy", "peanut"}, False),
+        ("No peanuts or tree nuts.", {"peanut", "tree_nut"}, False),
+        ("My friend cannot eat eggs or shellfish.", {"egg", "shellfish"}, False),
+        ("Both dairy and gluten allergies.", {"dairy", "gluten"}, False),
+        ("Peanut allergy, also allergic to soy.", {"peanut", "soy"}, False),
+        ("I am not allergic to peanuts.", set(), False),
+        ("Mere friend ko groundnut aur soya se allergy hai.", {"peanut", "soy"}, False),
+        ("Peanut and sesame allergy.", {"peanut"}, True),
+    ],
+)
+def test_recipient_allergens_are_extracted_as_a_list(phrase, expected, unresolved):
+    actual, unclear, _ = allergy_declaration(phrase)
+    assert actual == expected
+    assert unclear is unresolved
+
+
+@pytest.mark.parametrize(
+    ("declaration", "labels"),
+    [
+        ("My friend has a peanut and soy allergy.", {"peanut", "soy"}),
+        ("My friend has a peanut allergy and a soy allergy.", {"peanut", "soy"}),
+        ("I am not allergic to dairy, my friend has a peanut allergy.", {"peanut"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_shared_cart_and_checkout_enforce_recipient_restrictions(
+    genie_live, dataset, declaration, labels
+):
+    peanut = next(
+        d for d in dataset.dishes if d.veg_type == "veg" and "peanut" in d.allergens
+    )
+    soy = next(
+        d for d in dataset.dishes if d.veg_type == "veg" and "soy" in d.allergens
+    )
+    async with genie_live() as (http, model):
+        headers = await auth(http, allergens=("egg",))
+        conversation = await create(http, headers)
+        seeded = await http.post(
+            "/api/cart/items",
+            headers=headers,
+            json={"dish_id": peanut.id, "quantity": 1},
+        )
+        assert seeded.status_code == 200
+        preview = await http.post("/api/orders/preview", headers=headers)
+        assert preview.status_code == 200
+        reference = preview.json()["confirmation_id"]
+        model.script.append(calls(("search_restaurants", {"cuisine": "dinner"})))
+        result = await say(
+            http,
+            headers,
+            conversation,
+            declaration + " Suggest vegetarian dinner.",
+        )
+        arguments = next(
+            tool["arguments"]
+            for tool in find(result, "tool_start")
+            if tool["tool"] == "search_restaurants"
+        )
+        assert "cuisine" not in arguments
+        assert arguments["constraints"]["exclude_allergens"] == sorted(labels)
+        assert all(
+            not (labels | {"egg"}).intersection(d["allergens"])
+            for d in find(result, "recommendations")[0]["items"]
+        )
+        assert (
+            find(result, "cart_updated")[0]["cart"]["issues"][0]["dish_id"] == peanut.id
+        )
+        stale = await http.post(
+            "/api/orders/place", headers=headers, json={"confirmation_id": reference}
+        )
+        assert stale.status_code == 409
+        assert (await http.post("/api/orders/preview", headers=headers)).json()[
+            "detail"
+        ]["code"] == "ALLERGEN_VIOLATION"
+        wrong = await http.patch(
+            "/api/cart/items/" + peanut.id, headers=headers, json={"quantity": 2}
+        )
+        assert wrong.json()["detail"]["code"] == "ALLERGEN_VIOLATION"
+        chat_add = await say(http, headers, conversation, f"Add one {peanut.id}.")
+        assert "ALLERGEN_VIOLATION" in codes(chat_add)
+        async with (
+            httpx.AsyncClient(headers=headers, trust_env=False) as transport_http,
+            streamable_http_client(
+                str(http.base_url.join("/mcp")), http_client=transport_http
+            ) as transport,
+            ClientSession(transport[0], transport[1]) as mcp,
+        ):
+            await mcp.initialize()
+            menu = await mcp.call_tool(
+                "get_menu", {"restaurant_id": peanut.restaurant_id}
+            )
+            assert not menu.isError
+            assert menu.structuredContent["items"]
+            assert all(
+                not (labels | {"egg"}).intersection(d["allergens"])
+                for d in menu.structuredContent["items"]
+            )
+            blocked = await mcp.call_tool("preview_order", {})
+            assert blocked.isError
+            assert blocked.structuredContent["code"] == "ALLERGEN_VIOLATION"
+            await http.delete("/api/cart", headers=headers)
+            for dish in (peanut, soy) if "soy" in labels else (peanut,):
+                args = {"dish_id": dish.id, "quantity": 1}
+                wrong = await http.post("/api/cart/items", headers=headers, json=args)
+                assert wrong.json()["detail"]["code"] == "ALLERGEN_VIOLATION"
+                wrong_mcp = await mcp.call_tool("add_to_cart", args)
+                assert wrong_mcp.isError
+                assert wrong_mcp.structuredContent["code"] == "ALLERGEN_VIOLATION"
+        orders = await http.get("/api/orders", headers=headers)
+        assert orders.json()["items"] == []
+        assert (await http.get("/api/users/me", headers=headers)).json()[
+            "allergens"
+        ] == ["egg"]
+
+        if labels == {"peanut"}:
+            added = await say(http, headers, conversation, "Add one D0005.")
+            assert (
+                find(added, "cart_updated")[-1]["cart"]["items"][0]["dish_id"]
+                == "D0005"
+            )
+            checkout = await say(http, headers, conversation, "Checkout.")
+            assert not find(checkout, "order_placed")
+            preview = find(checkout, "approval_required")[0]
+            confirmed = await approve(
+                http, headers, conversation, preview["approval_id"]
+            )
+            assert (
+                find(confirmed, "order_placed")[0]["order"]["total"] == preview["total"]
+            )
+
+
+@pytest.mark.asyncio
+async def test_unknown_allergy_survives_new_turns_and_blocks_direct_rest(genie_live):
+    async with genie_live() as (http, model):
+        headers = await auth(http)
+        conversation = await create(http, headers)
+        for message in (
+            "My friend has a sesame allergy.",
+            "Find vegetarian food under 300.",
+        ):
+            response = await say(http, headers, conversation, message)
+            assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(response)
+            assert not find(response, "tool_start")
+        another = await create(http, headers)
+        blocked = await say(http, headers, another, "Add one D0005.")
+        assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(blocked)
+        rest = await http.post(
+            "/api/cart/items", headers=headers, json={"dish_id": "D0005", "quantity": 1}
+        )
+        assert rest.json()["detail"]["code"] == "ALLERGY_CLARIFICATION_REQUIRED"
+        assert not model.inputs
+
+
+@pytest.mark.asyncio
+async def test_semantic_search_seals_model_filters_and_unknown_cuisine(genie_live):
+    async with genie_live() as (http, model):
+        headers = await auth(http, allergens=("peanut",))
+        for occasion in ("breakfast", "lunch", "dinner"):
+            conversation = await create(http, headers)
+            model.script.append(
+                calls(
+                    (
+                        "search_restaurants",
+                        {
+                            "dish": occasion,
+                            "cuisine": occasion,
+                            "name": "Invented Restaurant",
+                            "city": "Pune",
+                            "offset": 100,
+                            "min_rating": 4.99,
+                            "max_price": 1,
+                            "max_eta_minutes": 1,
+                            "limit": 1,
+                            "constraints": {"exclude_allergens": []},
+                        },
+                    )
+                )
+            )
+            result = await say(
+                http,
+                headers,
+                conversation,
+                f"Find vegetarian {occasion} in Bengaluru under 300 rupees within 60 minutes.",
+            )
+            args = find(result, "tool_start")[0]["arguments"]
+            assert args == {
+                "constraints": {
+                    "diet": "veg",
+                    "exclude_allergens": [],
+                    "exclude_dish_ids": [],
+                    "max_total": 299,
+                    "max_price": 299,
+                    "max_eta_minutes": 60,
+                },
+                "city": "Bengaluru",
+                "limit": 5,
+                "open_only": True,
+            }
+            items = find(result, "recommendations")[0]["items"]
+            assert items and all(
+                d["veg_type"] == "veg"
+                and d["price"] <= 299
+                and d["eta"]["minutes"] <= 60
+                and "peanut" not in d["allergens"]
+                for d in items
+            )
+        for cuisine in ("Thai", "Ethiopian", "Peruvian"):
+            conversation = await create(http, headers)
+            before = len(model.inputs)
+            response = await say(
+                http,
+                headers,
+                conversation,
+                f"Find vegetarian {cuisine} food in Bengaluru.",
+            )
+            assert not find(response, "tool_start")
+            assert (
+                cuisine.casefold() in find(response, "text_delta")[0]["text"].casefold()
+            )
+            assert len(model.inputs) == before
+            followup = await say(http, headers, conversation, "Show more options.")
+            assert not find(followup, "tool_start")
+            model.script.append(
+                calls(("search_restaurants", {"cuisine": "Thai", "dish": "dinner"}))
+            )
+            supported = await say(
+                http, headers, conversation, "Find North Indian dinner in Bengaluru."
+            )
+            assert (
+                find(supported, "tool_start")[0]["arguments"]["cuisine"]
+                == "North Indian"
+            )
+            assert find(supported, "recommendations")[0]["items"]
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("i want lunch", (None, False)),
+        ("find something for dinner", (None, False)),
+        ("recommend thai cuisine", ("thai", True)),
+        ("please find a west african cuisine", ("west african", True)),
+        ("a vegetarian ethiopian meal sounds good", (None, False)),
+        ("find a vegetarian ethiopian dinner", ("ethiopian", True)),
+        ("find sugar-free food", (None, False)),
+        ("healthy cuisine", ("Healthy", False)),
+        ("cuisine: healthy", ("Healthy", False)),
+        ("find kalaallisut cuisine", ("Kalaallisut", False)),
+    ],
+)
+def test_cuisine_parsing_respects_actual_catalog_categories(message, expected):
+    assert (
+        cuisine_request(message, ("Healthy", "Kalaallisut", "North Indian")) == expected
+    )

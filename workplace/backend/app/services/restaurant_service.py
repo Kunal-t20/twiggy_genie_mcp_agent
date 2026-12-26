@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.commerce_errors import CommerceError
 from app.core.config import Settings
-from app.guardrails.validator import user_restrictions, validate_dish
+from app.guardrails.validator import validate_dish
 from app.repositories.restaurant_repository import (
     find_menu,
     find_restaurants,
@@ -19,6 +19,7 @@ from app.schemas.restaurant import (
     RestaurantSummary,
 )
 from app.services.eta_service import delivery_details, dish_eta_sql, estimate_eta
+from app.services.ordering_safety import ordering_restrictions, require_resolved
 from app.services.user_service import require_commerce_user
 
 
@@ -26,7 +27,10 @@ async def search_restaurants(
     session: AsyncSession, user_id: UUID, filters: RestaurantFilters, settings: Settings
 ) -> Page[RestaurantMatch]:
     user = await require_commerce_user(session, user_id)
-    restrictions = user_restrictions(user, filters.constraints)
+    restrictions, unresolved = await ordering_restrictions(
+        session, user, filters.constraints
+    )
+    require_resolved(unresolved)
     delivery = delivery_details(user)
     rows = await find_restaurants(
         session,
@@ -70,7 +74,10 @@ async def get_menu(
         raise CommerceError(
             "RESTAURANT_NOT_FOUND", "Choose a restaurant from the catalog."
         )
-    restrictions = user_restrictions(user, filters.constraints)
+    restrictions, unresolved = await ordering_restrictions(
+        session, user, filters.constraints
+    )
+    require_resolved(unresolved)
     delivery = delivery_details(user)
     dishes = await find_menu(
         session, restaurant_id, restrictions, filters, dish_eta_sql(delivery, settings)

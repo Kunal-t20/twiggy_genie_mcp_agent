@@ -13,12 +13,14 @@ from app.schemas.restaurant import SelectionLimits
 
 class Memory(BaseModel):
     limits: SelectionLimits = Field(default_factory=SelectionLimits)
+    allergy_unresolved: bool = False
     choices: list[MenuDish] = Field(default_factory=list)
     cart: CartView | None = None
     last_dish_id: str | None = None
     last_order_id: UUID | None = None
     pending_clarification: str | None = None
     cuisine: str | None = None
+    cuisine_unsupported: bool = False
     restaurant_name: str | None = None
     city: str | None = None
 
@@ -53,3 +55,4 @@ class AgentState(TypedDict, total=False):
     stop: bool
     error: str
     final_response: str
+    recommendations: list[dict[str, Any]]

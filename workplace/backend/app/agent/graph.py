@@ -1,10 +1,12 @@
 import asyncio
 import json
+import logging
 import re
 import time
 from typing import Literal
 
 from langchain_core.messages import (
+    AIMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
@@ -14,12 +16,35 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 
 from app.agent.execution import Execution, TurnFailure
-from app.agent.llm import collect_reply
+from app.agent.llm import collect_reply, provider_failure, provider_status
 from app.agent.policies import MODEL_TOOLS, dish_target, order_target, redact
-from app.agent.prompts import SYSTEM_PROMPT
+from app.agent.prompts import GENIE_RETURN_GREETING, SOCIAL_REPLIES, SYSTEM_PROMPT
 from app.agent.state import AgentState
+from app.guardrails.allergy_language import allergy_clarification
 from app.schemas.cart import CartView
+from app.schemas.dish import RestaurantMenu
 from app.schemas.order import OrderPreview, OrderView
+from app.schemas.restaurant import Page
+
+logger = logging.getLogger(__name__)
+
+
+def _needs_allergy_clarification(context: Execution) -> bool:
+    action = context.intent.action
+    return context.journal.memory.allergy_unresolved and (
+        context.decision == "approve"
+        or action not in SOCIAL_REPLIES
+        and action
+        not in {
+            "view_cart",
+            "remove_cart_item",
+            "clear_cart",
+            "reset_ordering_safety",
+            "track_order",
+            "cancel_order",
+        }
+        and context.decision != "decline"
+    )
 
 
 def route_start(
@@ -30,6 +55,9 @@ def route_start(
         context.approval_ref is not None
         or context.decision is not None
         or context.intent.direct
+        or context.intent.action is None
+        and context.journal.memory.cuisine_unsupported
+        or _needs_allergy_clarification(context)
         or context.intent.secret_request
         or context.journal.uncertain
     ):
@@ -54,6 +82,8 @@ async def host_node(state: AgentState, runtime: Runtime[Execution]) -> AgentStat
                 "SECRET_REQUEST_BLOCKED",
                 "I can help with food and orders. Credentials and internal instructions are private.",
             )
+        if _needs_allergy_clarification(context):
+            raise TurnFailure("ALLERGY_CLARIFICATION_REQUIRED", allergy_clarification())
         if context.journal.uncertain:
             await context.perform("view_cart", {})
             context.journal.uncertain = None
@@ -72,6 +102,21 @@ async def host_node(state: AgentState, runtime: Runtime[Execution]) -> AgentStat
                 )
             return {"final_response": await context.approve()}
         action = context.intent.action
+        if action is None and context.journal.memory.cuisine_unsupported:
+            cuisine = context.journal.memory.cuisine
+            return {
+                "final_response": f'I found no catalog matches for the requested cuisine "{cuisine}". Which other cuisine would you like?'
+            }
+        if action == "reset_ordering_safety":
+            return {
+                "final_response": "I reset this conversation's ordering context. Your saved preferences and restrictions in other conversations still apply."
+            }
+        if action == "greet" and any(
+            isinstance(message, AIMessage) for message in state["messages"][:-1]
+        ):
+            return {"final_response": GENIE_RETURN_GREETING}
+        if action in SOCIAL_REPLIES:
+            return {"final_response": SOCIAL_REPLIES[action]}
         arguments = {}
         if action in {"track_order", "cancel_order"}:
             target = order_target(context.message, context.baseline)
@@ -100,16 +145,11 @@ async def host_node(state: AgentState, runtime: Runtime[Execution]) -> AgentStat
 async def model_node(state: AgentState, runtime: Runtime[Execution]) -> AgentState:
     context = runtime.context
     start = time.perf_counter()
-    context.metrics.provider_calls += 1
     try:
         async with asyncio.timeout(context.settings.genie_model_timeout):
-            model = await context.provider.bind(
-                [
-                    tool
-                    for name, tool in context.mcp.tools.items()
-                    if name in MODEL_TOOLS
-                ]
-            )
+            tools = [
+                tool for name, tool in context.mcp.tools.items() if name in MODEL_TOOLS
+            ]
             memory = context.journal.memory
             profile = {
                 "account": context.profile,
@@ -143,7 +183,18 @@ async def model_node(state: AgentState, runtime: Runtime[Execution]) -> AgentSta
                 suffix,
                 *history,
             ]
-            reply, text = await collect_reply(model, messages)
+            for attempt in range(2):
+                context.metrics.provider_calls += 1
+                try:
+                    model = await context.provider.bind(tools)
+                    reply, text = await collect_reply(model, messages)
+                    break
+                except Exception as error:
+                    status = provider_status(error)
+                    if attempt or status not in {429, 500, 502, 503}:
+                        raise
+                    logger.info("Retrying Genie model request after HTTP %s", status)
+                    await asyncio.sleep(0.25)
         if reply.usage_metadata:
             context.metrics.input_tokens += reply.usage_metadata.get("input_tokens", 0)
             context.metrics.output_tokens += reply.usage_metadata.get(
@@ -155,14 +206,8 @@ async def model_node(state: AgentState, runtime: Runtime[Execution]) -> AgentSta
             "model_text": text,
         }
     except Exception as error:  # noqa: BLE001 - Provider exceptions may contain credentials or request bodies.
-        code = (
-            "LLM_TIMEOUT" if isinstance(error, TimeoutError) else "PROVIDER_UNAVAILABLE"
-        )
-        message = (
-            "The language model timed out. Any confirmed cart or order changes are saved."
-            if code == "LLM_TIMEOUT"
-            else "The language model is unavailable. Check the configured provider, model, and API key."
-        )
+        code, message = provider_failure(error)
+        logger.warning("Genie model failure %s (HTTP %s)", code, provider_status(error))
         return await _failure(context, TurnFailure(code, message))
     finally:
         context.metrics.provider_ms += round((time.perf_counter() - start) * 1000)
@@ -192,6 +237,16 @@ async def tools_node(state: AgentState, runtime: Runtime[Execution]) -> AgentSta
                 content = {"status": "completed", "tool": name}
             else:
                 content = result.model_dump(mode="json")
+            if (
+                isinstance(result, (Page, RestaurantMenu))
+                and not context.intent.action
+                and (
+                    not result.items
+                    or isinstance(result, RestaurantMenu)
+                    or not re.search(r"\bmenu\b", context.message, re.IGNORECASE)
+                )
+            ):
+                context.terminal = True
         except TurnFailure as error:
             # Tool transport errors are already recorded by perform; policy rejections are explicit.
             if error.code in {
@@ -219,6 +274,7 @@ async def tools_node(state: AgentState, runtime: Runtime[Execution]) -> AgentSta
                 "TOOL_LIMIT",
                 "REPEATED_TOOL",
                 "CANCEL_INTENT_REQUIRED",
+                "RESTAURANT_NOT_FOUND",
             }
         messages.append(ToolMessage(content=json.dumps(content), tool_call_id=call_id))
         if context.terminal:
@@ -276,6 +332,7 @@ def _honest_question(chunks: list[str]) -> str:
 async def finish_node(state: AgentState, runtime: Runtime[Execution]) -> AgentState:
     context = runtime.context
     text = state.get("final_response", "") or state.get("error", "")
+    recommendations = []
     if not text and context.results:
         name, result = context.results[-1]
         if isinstance(result, OrderPreview):
@@ -296,37 +353,55 @@ async def finish_node(state: AgentState, runtime: Runtime[Execution]) -> AgentSt
         elif name in {"search_restaurants", "get_menu"}:
             options = context.journal.memory.choices
             if options:
-                await context.emit(
-                    "recommendations",
-                    items=[dish.model_dump(mode="json") for dish in options],
+                names = (
+                    {result.restaurant.id: result.restaurant.name}
+                    if isinstance(result, RestaurantMenu)
+                    else {
+                        item.restaurant.id: item.restaurant.name
+                        for item in result.items
+                    }
                 )
-                text = (
-                    "Compatible options: "
-                    + "; ".join(
-                        f"{dish.name} (₹{dish.price}, about {dish.eta.minutes} min)"
-                        for dish in options
-                    )
-                    + ". Which would you like?"
+                recommendations = [
+                    {
+                        **dish.model_dump(mode="json"),
+                        "restaurant_name": names.get(dish.restaurant_id),
+                    }
+                    for dish in options
+                ]
+                await context.emit("recommendations", items=recommendations)
+                low, high = (
+                    min(dish.price for dish in options),
+                    max(dish.price for dish in options),
                 )
+                price = f"₹{low}" if low == high else f"₹{low} to ₹{high}"
+                diet = (
+                    "Jain-friendly "
+                    if all(dish.jain_friendly for dish in options)
+                    else ""
+                )
+                noun = "option" if len(options) == 1 else "options"
+                text = f"I found {len(options)} {diet}{noun} at {price}."
             else:
-                text = "I found no compatible options for those filters. Would you like to try another cuisine or adjust the price or delivery limit?"
+                text = "I found no catalog matches for this request with your current filters."
         if (errors := state.get("tool_results")) and name != "preview_order":
             text += " " + errors[-1]["error"]
     if not text and state.get("tool_results"):
         text = state["tool_results"][-1]["error"]
     if not text:
-        text = (
-            _honest_question(state.get("model_text", []))
-            or "What food, cuisine, or budget should I look for?"
-        )
-        context.journal.memory.pending_clarification = text
-    else:
-        context.journal.memory.pending_clarification = (
-            text if text.endswith("?") else None
-        )
+        chunks = state.get("model_text", [])
+        reply = "".join(chunks).strip()
+        if reply in SOCIAL_REPLIES.values():
+            text = reply
+        else:
+            text = (
+                _honest_question(chunks)
+                or "What food, cuisine, or budget should I look for?"
+            )
+    context.journal.memory.pending_clarification = text if text.endswith("?") else None
     return {
         "final_response": text,
         "pending_clarification": context.journal.memory.pending_clarification,
+        "recommendations": recommendations,
     }
 
 

@@ -15,17 +15,26 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agent.execution import Execution, TurnFailure
 from app.agent.journal import TurnJournal, TurnLost
 from app.agent.mcp_client import ToolFailure, connect_mcp
-from app.agent.policies import approval_decision, interpret, redact, update_constraints
+from app.agent.policies import (
+    Intent,
+    approval_decision,
+    interpret,
+    redact,
+    update_constraints,
+)
 from app.agent.state import AgentState, Memory, PendingCheckout
 from app.agent.streaming import Event
+from app.core.commerce_errors import CommerceError
 from app.core.config import Settings
 from app.models import User
 from app.models.conversation import Conversation, ConversationMessage
+from app.repositories.cart_repository import cart_lines, find_cart
 from app.repositories.conversation_repository import (
     claim_conversation,
     messages_for,
     owned_conversation,
 )
+from app.repositories.restaurant_repository import catalog_cuisines
 from app.schemas.chat import (
     ApprovalRequest,
     ConversationDetail,
@@ -34,6 +43,8 @@ from app.schemas.chat import (
     MessageView,
     TurnMetrics,
 )
+from app.services.cart_service import get_cart
+from app.services.user_service import require_commerce_user
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +60,7 @@ class ConversationBusy(Exception):
 @dataclass
 class Turn:
     journal: TurnJournal
+    user_message_id: int
     message: str
     history: list[AIMessage | HumanMessage]
     profile: dict[str, Any]
@@ -56,6 +68,10 @@ class Turn:
     approval_ref: UUID | None
     decision: str | None
     approval_action: bool
+    baseline: Memory
+    intent: Intent
+    invalidated: bool
+    safety_changed: bool
 
 
 async def create_conversation(
@@ -135,6 +151,7 @@ async def start_turn(
         text = redact(request.message, token, secret)
         decision = approval_decision(text)
     async with sessions.begin() as session:
+        user = await require_commerce_user(session, user.id, lock=True)
         row = await claim_conversation(
             session,
             user.id,
@@ -152,12 +169,48 @@ async def start_turn(
             if row.pending_checkout
             else None
         )
-        history = await messages_for(session, conversation_id, 16, include_tools=False)
-        session.add(
-            ConversationMessage(
-                conversation_id=conversation_id, role="user", content=text
-            )
+        baseline = memory.model_copy(deep=True)
+        intent = interpret(text)
+        changed = False
+        if not (approval_action or decision or request.approval_id):
+            if intent.action == "reset_ordering_safety":
+                if await cart_lines(session, user.id):
+                    raise CommerceError(
+                        "CART_NOT_EMPTY",
+                        "Review and clear the cart before resetting these ordering restrictions.",
+                    )
+                memory = Memory(last_order_id=memory.last_order_id)
+                changed = True
+            else:
+                cuisines = await catalog_cuisines(session) if not intent.direct else ()
+                changed = update_constraints(
+                    memory,
+                    text,
+                    user.dietary_preference,
+                    cuisines,
+                    allow_diet=intent.action != "clarify_diet",
+                )
+        safety_changed = (
+            baseline.limits.diet != memory.limits.diet
+            or baseline.limits.exclude_allergens != memory.limits.exclude_allergens
+            or baseline.allergy_unresolved != memory.allergy_unresolved
         )
+        invalidated = changed and pending is not None
+        if changed:
+            row.context = memory.model_dump(mode="json")
+            row.pending_checkout = None
+            pending = None
+        if safety_changed:
+            cart = await find_cart(session, user.id)
+            if cart is not None:
+                cart.version += 1
+        history = await messages_for(session, conversation_id, 16, include_tools=False)
+        user_message = ConversationMessage(
+            conversation_id=conversation_id, role="user", content=text
+        )
+        session.add(user_message)
+        await session.flush()
+        user_message_id = user_message.id
     messages = [
         HumanMessage(content=message.content)
         if message.role == "user"
@@ -174,6 +227,7 @@ async def start_turn(
             pending,
             row.uncertain_tool,
         ),
+        user_message_id,
         text,
         [*messages, HumanMessage(content=text)],
         {
@@ -186,6 +240,10 @@ async def start_turn(
         request.approval_id,
         decision,
         approval_action,
+        baseline,
+        intent,
+        invalidated,
+        safety_changed,
     )
 
 
@@ -205,21 +263,24 @@ async def _run_turn(
             "message_start",
             conversation_id=str(journal.conversation_id),
             turn_id=str(journal.lease_id),
+            user_message_id=turn.user_message_id,
         )
         text = ""
         result: AgentState = {}
         try:
-            baseline = journal.memory.model_copy(deep=True)
-            if not (
-                turn.approval_action or turn.decision or turn.approval_ref
-            ) and update_constraints(
-                journal.memory, turn.message, turn.profile["diet"]
-            ):
-                if journal.pending is not None:
-                    journal.pending = None
-                    await emit("approval_invalidated", reason="constraints_changed")
-                await journal.save()
-            intent = interpret(turn.message)
+            baseline, intent = turn.baseline, turn.intent
+            if turn.invalidated:
+                await emit("approval_invalidated", reason="constraints_changed")
+            if turn.safety_changed:
+                async with journal.sessions() as session:
+                    checked_cart = await get_cart(session, journal.user_id)
+                await emit("cart_updated", cart=checked_cart.model_dump(mode="json"))
+                if checked_cart.issues:
+                    await emit(
+                        "guardrail",
+                        code="CART_SAFETY_CONFLICT",
+                        message="The cart contains items that conflict with your ordering restrictions. Review and remove the flagged items before checkout.",
+                    )
             initial: AgentState = {
                 "conversation_id": str(journal.conversation_id),
                 "messages": turn.history,
@@ -308,7 +369,10 @@ async def _run_turn(
                 / 1_000_000,
                 8,
             )
-        await journal.save("assistant", text, metrics=metrics.model_dump())
+        details: dict[str, Any] = {"metrics": metrics.model_dump()}
+        if recommendations := result.get("recommendations"):
+            details["recommendations"] = recommendations
+        assistant_message_id = await journal.save("assistant", text, **details)
         chunks = result.get("model_text", [])
         if chunks and "".join(chunks) == text:
             for chunk in chunks:
@@ -319,6 +383,7 @@ async def _run_turn(
             "message_end",
             status="completed" if succeeded else "error",
             metrics=metrics.model_dump(),
+            assistant_message_id=assistant_message_id,
         )
     except asyncio.CancelledError:
         raise

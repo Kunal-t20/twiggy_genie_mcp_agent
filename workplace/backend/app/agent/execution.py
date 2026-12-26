@@ -17,8 +17,10 @@ from app.agent.policies import (
     CART_TOOLS,
     Intent,
     dish_target,
+    mentions,
     order_target,
     sealed_arguments,
+    wants_different_dishes,
 )
 from app.agent.state import Memory, PendingCheckout
 from app.core.config import Settings
@@ -52,6 +54,7 @@ _MESSAGES = {
     "CONFIRMATION_EXPIRED": "That preview expired. Ask for a new preview.",
     "ORDER_NOT_FOUND": "I could not find that order for your account.",
     "CANCELLATION_UNAVAILABLE": "That order can no longer be cancelled.",
+    "RESTAURANT_NOT_FOUND": "I could not find that restaurant in the catalog.",
     "RESTAURANT_CLOSED": "That restaurant is closed.",
     "MCP_UNAVAILABLE": "I could not verify the commerce response. I won't repeat a write automatically.",
 }
@@ -147,7 +150,14 @@ class Execution:
                     "CANCEL_INTENT_REQUIRED",
                     "I can check eligibility. To cancel, ask explicitly.",
                 )
-        return sealed_arguments(name, proposed, self.journal.memory)
+        effective = sealed_arguments(name, proposed, self.journal.memory, self.message)
+        if name in {"search_restaurants", "get_menu"} and wants_different_dishes(
+            self.message
+        ):
+            effective["constraints"]["exclude_dish_ids"] = [
+                item.id for item in self.baseline.choices
+            ]
+        return effective
 
     async def blocked(self, name: str, error: TurnFailure) -> None:
         self.metrics.blocked_calls += 1
@@ -202,10 +212,14 @@ class Execution:
             async with asyncio.timeout(self.settings.genie_tool_timeout + 0.5):
                 raw = await self.mcp.call(name, effective)
             result = _RESULTS[name].model_validate(raw)
-        except (TimeoutError, ValidationError, ToolFailure) as error:
+            if isinstance(result, RestaurantMenu):
+                self.check_menu_restaurant(result)
+        except (TimeoutError, ValidationError, ToolFailure, TurnFailure) as error:
             failure = (
                 error
                 if isinstance(error, ToolFailure)
+                else ToolFailure(error.code, str(error))
+                if isinstance(error, TurnFailure)
                 else ToolFailure(
                     "MCP_UNAVAILABLE",
                     "The commerce response could not be verified.",
@@ -294,6 +308,36 @@ class Execution:
                 data["cancellation_eligible"] = raw["cancellation_eligible"]
             await self.emit(kind, order=data)
         return result
+
+    def check_menu_restaurant(self, menu: RestaurantMenu) -> None:
+        memory = self.journal.memory
+        restaurant = menu.restaurant
+        named = memory.restaurant_name
+        explicit_id = mentions(self.message, restaurant.id)
+        known_ids = {dish.restaurant_id for dish in self.baseline.choices}
+        known_ids.update(dish.restaurant_id for dish in memory.choices)
+        requested_ids = set(re.findall(r"\bR\d{3}\b", self.message.upper()))
+        if (
+            requested_ids
+            and restaurant.id not in requested_ids
+            or memory.cuisine
+            and restaurant.cuisine.casefold() != memory.cuisine.casefold()
+            or memory.city
+            and restaurant.city.casefold() != memory.city.casefold()
+            or named
+            and not explicit_id
+            and not mentions(restaurant.name, named)
+            or not (
+                explicit_id
+                or mentions(self.message, restaurant.name)
+                or named
+                or restaurant.id in known_ids
+            )
+        ):
+            raise TurnFailure(
+                "RESTAURANT_NOT_REQUESTED",
+                "Which restaurant menu should I look up? Use its name or catalog ID.",
+            )
 
     async def approve(self) -> str:
         pending = self.journal.pending

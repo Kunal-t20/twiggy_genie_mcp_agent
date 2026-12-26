@@ -32,7 +32,7 @@ class TurnJournal:
 
     async def save(
         self, role: str | None = None, content: str = "", **details: Any
-    ) -> None:
+    ) -> int | None:
         async with self.sessions.begin() as session:
             row = await session.scalar(
                 select(Conversation).where(*self._owned_lease()).with_for_update()
@@ -46,14 +46,16 @@ class TurnJournal:
             row.uncertain_tool = self.uncertain
             row.updated_at = func.now()
             if role:
-                session.add(
-                    ConversationMessage(
-                        conversation_id=self.conversation_id,
-                        role=role,
-                        content=content,
-                        details=details,
-                    )
+                message = ConversationMessage(
+                    conversation_id=self.conversation_id,
+                    role=role,
+                    content=content,
+                    details=details,
                 )
+                session.add(message)
+                await session.flush()
+                return message.id
+        return None
 
     async def release(self) -> None:
         async with self.sessions.begin() as session:

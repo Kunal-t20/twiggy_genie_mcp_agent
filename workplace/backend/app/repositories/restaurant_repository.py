@@ -8,6 +8,11 @@ from app.models import Dish, Restaurant
 from app.schemas.restaurant import MenuFilters, RestaurantFilters, SelectionLimits
 
 
+async def catalog_cuisines(session: AsyncSession) -> tuple[str, ...]:
+    statement = select(Restaurant.cuisine).distinct().order_by(Restaurant.cuisine)
+    return tuple(await session.scalars(statement))
+
+
 def eligible_dishes(
     restrictions: DishRestrictions,
     max_price: int | None,
@@ -27,6 +32,8 @@ def eligible_dishes(
     if name is not None:
         predicates.append(Dish.name.icontains(name, autoescape=True))
     if limits:
+        if limits.exclude_dish_ids:
+            predicates.append(Dish.id.not_in(limits.exclude_dish_ids))
         if limits.max_price is not None:
             predicates.append(Dish.price <= limits.max_price)
         if limits.min_spice_level is not None:
