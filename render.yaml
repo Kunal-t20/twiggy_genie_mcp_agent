@@ -6,6 +6,7 @@ services:
     rootDir: workplace/backend
     autoDeployTrigger: "off"
     buildCommand: uv sync --locked && .venv/bin/python -m scripts.production_catalog validate-source
+    # The free service bootstraps Neon in the launcher before Uvicorn starts.
     startCommand: bash scripts/start_render.sh
     healthCheckPath: /health
     envVars:

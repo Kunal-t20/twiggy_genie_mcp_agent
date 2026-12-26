@@ -14,4 +14,7 @@ export GENIE_MCP_URL="http://127.0.0.1:${PORT}/mcp"
 export MCP_ALLOWED_HOSTS="${MCP_ALLOWED_HOSTS:-[\"${RENDER_EXTERNAL_HOSTNAME}\",\"127.0.0.1:${PORT}\"]}"
 export ALLOWED_HOSTS="${ALLOWED_HOSTS:-[\"${RENDER_EXTERNAL_HOSTNAME}\",\"127.0.0.1\"]}"
 
+# Seed an empty database and validate the catalog before opening the HTTP port.
+.venv/bin/python -m scripts.production_catalog bootstrap
+
 exec .venv/bin/python -m uvicorn app.main:create_app --factory --host 0.0.0.0 --port "$PORT" --workers 1

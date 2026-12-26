@@ -4,11 +4,15 @@
 
 Use the same approved GitHub commit for Render and Vercel. The current worktree contains unpublished frontend and safety changes. The independent audit reproduced silently omitted allergy restrictions and unsafe previews. Keep this build out of the final competition submission until the safety fixes pass an independent retest and the hosted smoke checks below pass. Run staging against a disposable Neon branch or database with distinct credentials, signing key and Gemini project settings. The checkout is simulated.
 
-## Neon setup and one-time catalog import
+## Neon setup and automatic catalog initialization
 
-1. Create or choose the approved Neon free project and database. Select a Neon region near the chosen Render region. In Neon **Connect**, disable **Connection pooling** and select the intended database and owner role. Use the direct hostname without `-pooler` for the importer and the single-instance API. The API uses SQLAlchemy asyncpg with hostname and CA validation, three retained connections and two overflow connections. Connect through the Neon DNS name so TLS can verify it.
+1. Create or choose the approved Neon free project and database. Select a Neon region near the chosen Render region. In Neon **Connect**, disable **Connection pooling** and select the intended database and owner role. Use the direct hostname without `-pooler` for Render's startup check and the single-instance API. The API uses SQLAlchemy asyncpg with hostname and CA validation, three retained connections and two overflow connections. Connect through the Neon DNS name so TLS can verify it.
 2. Use a URL shaped like `postgresql://USER:URL_ENCODED_PASSWORD@DIRECT_NEON_HOST/DATABASE?sslmode=verify-full`. Copy URL-encoded credentials securely. Use `DATABASE_SSL=verify-full`. The application configures TLS through an SSL context. Its asyncpg path does not enforce a libpq `channel_binding=require` option, so omit that parameter from the operator-supplied URI. If your organization requires channel binding, verify driver support before use. [Neon direct and pooled connections](https://neon.com/docs/connect/connection-pooling)
-3. Supply `DATABASE_URL` and `SECRET_KEY` through your secret manager or the hidden PowerShell prompts below. Use an independent long random signing secret for the import shell because backend settings validate it. The signing key does not need to match Render's key for this operation. Only the copy in Render is used to sign deployed API tokens.
+3. Enter the direct `DATABASE_URL` in Render. The role must be able to create the application tables and read, write, and lock the catalog tables in the target schema. Keep `DATABASE_INITIALIZE_ON_STARTUP=false` so the API does not repeat schema setup after the launcher has verified it.
+
+The Render build validates the repository dataset without connecting to Neon. At launch, the bootstrap command creates missing tables and checks the catalog inside one PostgreSQL transaction. A database advisory lock serializes initializers, and catalog table locks keep the check consistent with concurrent writes. Both catalog tables must be empty for automatic seeding. A complete catalog with the expected identifiers, dish-to-restaurant assignments, and zero orphans passes without an import. A partial or inconsistent catalog rolls back the startup transaction and prevents Uvicorn from opening its port. Existing users, conversations, carts, and orders are preserved.
+
+Use the commands below for optional preflight against an approved database. The `bootstrap` command may create tables and seed an empty catalog. Use `verify` alone for a read-only check of an initialized database. Supply an independent random signing key for CLI settings validation. Only the key configured on Render signs deployed tokens.
 
 ```powershell
 Set-Location E:\Round_2\code\workplace\backend
@@ -20,8 +24,8 @@ $env:SECRET_KEY = Read-Host 'Long random signing key for settings validation' -M
 try {
     uv run --locked --no-sync python -m scripts.production_catalog validate-source
     if ($LASTEXITCODE -ne 0) { throw 'Dataset validation failed' }
-    uv run --locked --no-sync python -m scripts.production_catalog initialize
-    if ($LASTEXITCODE -ne 0) { throw 'Catalog initialization failed' }
+    uv run --locked --no-sync python -m scripts.production_catalog bootstrap
+    if ($LASTEXITCODE -ne 0) { throw 'Catalog bootstrap failed' }
     uv run --locked --no-sync python -m scripts.production_catalog verify
     if ($LASTEXITCODE -ne 0) { throw 'Catalog verification failed' }
 } finally {
@@ -35,13 +39,11 @@ Use PowerShell 7 for `-MaskInput`. Generate a signing key in an approved secret 
 uv run --locked --no-sync python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-The source contains 120 restaurant records and 3,000 dish records. The importer checks those counts, identifiers and relationships before database access. It provisions missing tables, locks the catalog tables, upserts changed rows, and checks the exact identifier sets and zero orphans in the same data transaction. A mismatched catalog rolls back the data transaction. A repeat against the unchanged catalog must report 0 inserts and 0 updates. `verify` runs a read-only snapshot. Use it for deployment checks. Provision a fresh database or investigate unexpected rows explicitly. The importer preserves other application data. `create_all` handles first-time initialization. Future schema changes require reviewed migrations.
-
-The same direct URL can be used in Render for the competition prototype. If using a separate runtime role, grant access to the initialized schema and required tables and sequences. Use the owner URL for initialization only. Confirm the runtime URL points to the same catalog after changing roles.
+A first successful start logs `Seeded an empty catalog.` and verifies 120 restaurants, 3,000 dishes, and zero orphans. Later starts log `Catalog already valid. Seed skipped.` They validate the existing catalog without importing rows. If the service fails to start, check the Render logs, database endpoint and role, then diagnose unexpected rows or relationships before retrying. The deployed workflow never deletes existing catalog or application data. Future schema changes require reviewed migrations.
 
 ## Render dashboard
 
-1. After GitHub authorization, select **New > Blueprint**, choose the repository and approved branch, and use the root `render.yaml`. A manually configured equivalent uses the settings below. Automatic deployment is off. Blueprint creation can start the first build. Initialize and verify Neon before creating or manually deploying the service.
+1. After GitHub authorization, select **New > Blueprint**, choose the repository and approved branch, and use the root `render.yaml`. A manually configured equivalent uses the settings below. Automatic deployment is off. Blueprint creation can start the first build. Configure the Neon connection before deploying. The Render launcher initializes an empty catalog and verifies it before starting Uvicorn. This works on Free without a paid pre-deploy command. [Render Blueprint specification](https://render.com/docs/blueprint-spec)
 2. Use a free **Web Service**, **Python** runtime, root directory `workplace/backend`, build command `uv sync --locked && .venv/bin/python -m scripts.production_catalog validate-source`, start command `bash scripts/start_render.sh`, and HTTP health check path `/health`. The native runtime can read `../../dataset` outside the backend root. The dataset is resolved against the backend source directory and validated during the build. [Render monorepo behavior](https://render.com/docs/monorepo-support) ? [Render health checks](https://render.com/docs/health-checks)
 3. Check **Environment** and set the required values below. Keep credentials in the dashboard's secret environment settings. Use the actual stable public frontend origin and deploy again after any change. Render supplies `PORT` and `RENDER_EXTERNAL_HOSTNAME`.
 
@@ -74,7 +76,7 @@ The evaluator route retains `POST /api/eval/token`, its existing JSON body and `
 
 ## Smoke test the hosted release candidate
 
-Start with the database verification command above and a new disposable staging account. Confirm Render and Vercel both identify the approved GitHub SHA. Run:
+After Render starts successfully, run the read-only database verification command above. Use a new disposable staging account for the smoke tests. Confirm Render and Vercel both identify the approved GitHub SHA. Run:
 
 ```powershell
 $api = 'https://YOUR-API.onrender.com'

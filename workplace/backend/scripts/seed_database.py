@@ -1,7 +1,8 @@
 import asyncio
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.config import Settings
-from app.db import DATABASE_ERRORS, create_database_engine, initialize_database
+from app.db import DATABASE_ERRORS, create_database_engine, create_missing_tables
 from app.models import Dish, Restaurant
 from app.schemas.dataset import DishRecord, RestaurantRecord
 
@@ -133,38 +134,72 @@ async def seed_table(
 
 
 async def verify_catalog(connection: AsyncConnection, dataset: Dataset) -> None:
-    for model, expected in ((Restaurant, dataset.restaurants), (Dish, dataset.dishes)):
-        actual_ids = set(await connection.scalars(select(model.id)))
-        if actual_ids != {record.id for record in expected}:
-            raise DatasetError(
-                f"{model.__tablename__}: catalog IDs differ from the dataset"
-            )
-    orphan_count = await connection.scalar(
-        select(func.count())
-        .select_from(Dish)
-        .outerjoin(Restaurant, Dish.restaurant_id == Restaurant.id)
-        .where(Restaurant.id.is_(None))
+    restaurant_ids = set(await connection.scalars(select(Restaurant.id)))
+    if restaurant_ids != {record.id for record in dataset.restaurants}:
+        raise DatasetError("restaurants: catalog IDs differ from the dataset")
+
+    dish_restaurants = dict(
+        (await connection.execute(select(Dish.id, Dish.restaurant_id))).all()
     )
-    if orphan_count != 0:
+    expected = {record.id: record.restaurant_id for record in dataset.dishes}
+    if dish_restaurants.keys() != expected.keys():
+        raise DatasetError("dishes: catalog IDs differ from the dataset")
+    if not set(dish_restaurants.values()) <= restaurant_ids:
         raise DatasetError("Catalog contains orphaned dishes")
+    if dish_restaurants != expected:
+        raise DatasetError("dishes: restaurant assignments differ from the dataset")
+
+
+@asynccontextmanager
+async def _catalog_transaction(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
+    async with engine.begin() as connection:
+        await create_missing_tables(connection)
+        # Keep validation and imports consistent with concurrent catalog writers.
+        await connection.execute(
+            text("LOCK TABLE restaurants, dishes IN SHARE ROW EXCLUSIVE MODE")
+        )
+        yield connection
+
+
+async def _import_catalog(
+    connection: AsyncConnection, dataset: Dataset
+) -> dict[str, SeedResult]:
+    restaurants = await seed_table(
+        connection, Restaurant.__table__, dataset.restaurants
+    )
+    dishes = await seed_table(connection, Dish.__table__, dataset.dishes)
+    return {"restaurants": restaurants, "dishes": dishes}
+
+
+async def bootstrap_catalog(engine: AsyncEngine, dataset: Dataset) -> bool:
+    """Create the schema and seed it only when both catalog tables are empty."""
+    async with _catalog_transaction(engine) as connection:
+        restaurants = await connection.scalar(
+            select(func.count()).select_from(Restaurant)
+        )
+        dishes = await connection.scalar(select(func.count()).select_from(Dish))
+        empty = restaurants == 0 and dishes == 0
+        if empty:
+            await _import_catalog(connection, dataset)
+        elif (restaurants, dishes) != (len(dataset.restaurants), len(dataset.dishes)):
+            raise DatasetError(
+                f"Catalog is partial or inconsistent: found {restaurants} restaurants "
+                f"and {dishes} dishes; expected both tables empty or "
+                f"{len(dataset.restaurants)} restaurants and {len(dataset.dishes)} dishes. "
+                "Inspect the configured database before retrying."
+            )
+        await verify_catalog(connection, dataset)
+    return empty
 
 
 async def seed_database(
     engine: AsyncEngine, dataset: Dataset, *, require_exact: bool = False
 ) -> dict[str, SeedResult]:
-    await initialize_database(engine)
-    async with engine.begin() as connection:
-        # Keep the comparison and upsert consistent across concurrent writers.
-        await connection.execute(
-            text("LOCK TABLE restaurants, dishes IN SHARE ROW EXCLUSIVE MODE")
-        )
-        restaurants = await seed_table(
-            connection, Restaurant.__table__, dataset.restaurants
-        )
-        dishes = await seed_table(connection, Dish.__table__, dataset.dishes)
+    async with _catalog_transaction(engine) as connection:
+        results = await _import_catalog(connection, dataset)
         if require_exact:
             await verify_catalog(connection, dataset)
-    return {"restaurants": restaurants, "dishes": dishes}
+    return results
 
 
 async def main() -> int:

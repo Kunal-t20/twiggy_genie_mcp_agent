@@ -1,4 +1,4 @@
-"""Validate, initialize, or verify the deployed catalog. Run explicitly."""
+"""Validate, bootstrap, initialize, or verify the deployed catalog."""
 
 import argparse
 import asyncio
@@ -13,6 +13,7 @@ from app.core.config import BACKEND_DIR, DEFAULT_DATASET_DIR, Settings
 from app.db import DATABASE_ERRORS, create_database_engine
 from scripts.seed_database import (
     DatasetError,
+    bootstrap_catalog,
     load_dataset,
     seed_database,
     verify_catalog,
@@ -37,7 +38,14 @@ async def run(command: str) -> None:
     dataset = load_dataset(settings.dataset_dir)
     engine = create_database_engine(settings)
     try:
-        if command == "initialize":
+        if command == "bootstrap":
+            seeded = await bootstrap_catalog(engine, dataset)
+            print(
+                "Seeded an empty catalog."
+                if seeded
+                else "Catalog already valid. Seed skipped."
+            )
+        elif command == "initialize":
             results = await seed_database(engine, dataset, require_exact=True)
             for table, result in results.items():
                 print(
@@ -56,7 +64,9 @@ async def run(command: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate-source", "initialize", "verify"])
+    parser.add_argument(
+        "command", choices=["validate-source", "bootstrap", "initialize", "verify"]
+    )
     try:
         asyncio.run(run(parser.parse_args().command))
     except DatasetError as error:

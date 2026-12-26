@@ -5,7 +5,12 @@ from collections.abc import AsyncIterator
 import asyncpg
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    create_async_engine,
+)
 from sqlalchemy.orm import DeclarativeBase
 from starlette.requests import Request
 
@@ -41,13 +46,17 @@ def create_database_engine(settings: Settings) -> AsyncEngine:
     )
 
 
-async def initialize_database(engine: AsyncEngine) -> None:
+async def create_missing_tables(connection: AsyncConnection) -> None:
     from app import models  # noqa: F401 - Register all models before creating tables.
 
+    # Serialize schema creation across API workers and catalog commands.
+    await connection.execute(text("SELECT pg_advisory_xact_lock(462559013, 1)"))
+    await connection.run_sync(Base.metadata.create_all)
+
+
+async def initialize_database(engine: AsyncEngine) -> None:
     async with engine.begin() as connection:
-        # Serialize create_all across API workers and the standalone seeder.
-        await connection.execute(text("SELECT pg_advisory_xact_lock(462559013, 1)"))
-        await connection.run_sync(Base.metadata.create_all)
+        await create_missing_tables(connection)
 
 
 async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
