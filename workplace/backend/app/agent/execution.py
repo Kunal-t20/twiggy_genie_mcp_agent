@@ -284,10 +284,16 @@ class Execution:
                 self.journal.pending = None
         if isinstance(result, RestaurantMenu):
             self.journal.memory.choices = result.items[:5]
+            self.journal.memory.restaurant_names = {
+                result.restaurant.id: result.restaurant.name
+            }
         elif isinstance(result, Page):
             self.journal.memory.choices = [
                 item.matching_dish for item in result.items[:5]
             ]
+            self.journal.memory.restaurant_names = {
+                item.restaurant.id: item.restaurant.name for item in result.items[:5]
+            }
         if isinstance(result, OrderView):
             self.journal.memory.last_order_id = result.id
         if isinstance(result, OrderPreview):
@@ -336,25 +342,23 @@ class Execution:
         restaurant = menu.restaurant
         named = memory.restaurant_name
         explicit_id = mentions(self.message, restaurant.id)
+        explicit_name = mentions(self.message, restaurant.name)
         known_ids = {dish.restaurant_id for dish in self.baseline.choices}
         known_ids.update(dish.restaurant_id for dish in memory.choices)
         requested_ids = set(re.findall(r"\bR\d{3}\b", self.message.upper()))
         if (
             requested_ids
             and restaurant.id not in requested_ids
-            or memory.cuisine
-            and restaurant.cuisine.casefold() != memory.cuisine.casefold()
-            or memory.city
-            and restaurant.city.casefold() != memory.city.casefold()
-            or named
-            and not explicit_id
-            and not mentions(restaurant.name, named)
-            or not (
-                explicit_id
-                or mentions(self.message, restaurant.name)
+            or not (explicit_id or explicit_name)
+            and (
+                memory.cuisine
+                and restaurant.cuisine.casefold() != memory.cuisine.casefold()
+                or memory.city
+                and restaurant.city.casefold() != memory.city.casefold()
                 or named
-                or restaurant.id in known_ids
+                and not mentions(restaurant.name, named)
             )
+            or not (explicit_id or explicit_name or named or restaurant.id in known_ids)
         ):
             raise TurnFailure(
                 "RESTAURANT_NOT_REQUESTED",

@@ -15,6 +15,7 @@ class Memory(BaseModel):
     limits: SelectionLimits = Field(default_factory=SelectionLimits)
     allergy_unresolved: bool = False
     choices: list[MenuDish] = Field(default_factory=list)
+    restaurant_names: dict[str, str] = Field(default_factory=dict)
     cart: CartView | None = None
     last_dish_id: str | None = None
     last_order_id: UUID | None = None

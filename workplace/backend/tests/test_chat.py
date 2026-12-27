@@ -1031,6 +1031,11 @@ async def test_semantic_search_seals_model_filters_and_unknown_cuisine(genie_liv
         ("healthy cuisine", ("Healthy", False)),
         ("cuisine: healthy", ("Healthy", False)),
         ("find kalaallisut cuisine", ("Kalaallisut", False)),
+        ("find cape malay food", ("cape malay", True)),
+        ("find turkish restaurant", ("turkish", True)),
+        ("find afghani options", ("afghani", True)),
+        ("find vegetarian dinner, keep that cuisine", (None, False)),
+        ("find paneer dishes under 300", (None, False)),
     ],
 )
 def test_cuisine_parsing_respects_actual_catalog_categories(message, expected):
@@ -1179,3 +1184,40 @@ async def test_unverified_specific_search_does_not_repeat_generic_reply(genie_li
         assert find(result, "text_delta")[0]["text"] == (
             "I couldn't verify dishes for that request. Would you like me to search again with the same limits?"
         )
+
+
+@pytest.mark.asyncio
+async def test_grounded_followup_yes_and_exclusion_with_budget(genie_live):
+    async with genie_live() as (http, model):
+        headers = await auth(http)
+        cv = await create(http, headers)
+        model.script.extend(
+            [
+                calls(("search_restaurants", {"name": "Chaat Hub 1"})),
+                "Mysore Masala Dosa at Chaat Hub 1 costs ₹343 and has spice level 2.",
+                calls(("search_restaurants", {})),
+                calls(("search_restaurants", {})),
+            ]
+        )
+        first = await say(http, headers, cv, "Find dosa from Chaat Hub 1.")
+        assert find(first, "recommendations")[0]["items"][0]["price"] == 343
+
+        followup = await say(
+            http, headers, cv, "Which restaurant and price is that dish?"
+        )
+        followup_text = find(followup, "text_delta")[0]["text"]
+        assert "Chaat Hub 1" in followup_text
+        assert "343" in followup_text
+        assert not find(followup, "error")
+
+        affirm = await say(http, headers, cv, "Yes")
+        assert "APPROVAL_STALE" not in codes(affirm)
+        assert find(affirm, "recommendations")[0]["items"]
+
+        dairy_free = await say(
+            http, headers, cv, "a vegetarian dinner without dairy under 350"
+        )
+        assert "ALLERGY_CLARIFICATION_REQUIRED" not in codes(dairy_free)
+        assert find(dairy_free, "tool_start")[0]["arguments"]["constraints"][
+            "exclude_allergens"
+        ] == ["dairy"]

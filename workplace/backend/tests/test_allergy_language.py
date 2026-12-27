@@ -143,3 +143,22 @@ def test_ordinary_requests_and_explicit_correction_do_not_create_a_hold(text):
 def test_colon_does_not_let_a_negation_hide_another_diners_allergy():
     text = "No allergies for me: the person eating this cannot have peanuts."
     assert allergy_declaration(text) == ({"peanut"}, False, False)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "unresolved"),
+    [
+        ("a vegetarian dinner without dairy under 350", {"dairy"}, False),
+        ("no peanuts within 30 minutes", {"peanut"}, False),
+        ("avoid soy in Bengaluru for dinner", {"soy"}, False),
+        ("I don't have a peanut allergy; my guest does.", {"peanut"}, False),
+        ("I am not allergic to dairy, my friend is.", {"dairy"}, False),
+        ("I can eat peanuts; my guest cannot.", {"peanut"}, False),
+        ("I don't have a sesame allergy; my guest does.", set(), True),
+        ("I have a peanut allergy; my guest doesn't.", {"peanut"}, False),
+    ],
+)
+def test_trailing_filters_and_elliptical_allergy_clauses(text, expected, unresolved):
+    allergens, actual_unresolved, _ = allergy_declaration(text)
+    assert allergens == expected
+    assert actual_unresolved is unresolved

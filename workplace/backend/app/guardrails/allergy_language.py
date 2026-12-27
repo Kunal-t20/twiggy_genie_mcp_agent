@@ -39,12 +39,30 @@ _EXCEPTION = re.compile(r"\b(?:except|other than|apart from)\s+(.+)")
 _NAMED_CLAUSE = re.compile(
     r"^(?:[a-z'-]+\s+){1,3}(?:has|have|is|are)\s+[^.!?;,]{0,40}\ballerg(?:ic|y|ies)\b"
 )
-_TAIL = re.compile(r"\s+(?:please|foods?|dishes|today|ke bina|nahi|mat do)\b.*")
+_TAIL = re.compile(
+    r"(?:\s*,\s*(?=(?:under|below|less than|within|up to|at most|max(?:imum)?|budget|"
+    r"arriving|for\s+(?:breakfast|brunch|lunch|dinner|snacks?|supper)|"
+    r"in\s+(?:bengaluru|mumbai|delhi|hyderabad|chennai|pune)|from\b))|\s+)"
+    r"(?:(?:please|foods?|dishes|meals?|options?|today|tonight|right now|ke bina|nahi|mat do)\b.*|"
+    r"(?:under|below|less than|within|up to|at most|max(?:imum)?)\s+(?:₹|rs\.?|inr|\d).*|"
+    r"arriving\b.*|budget\b.*|"
+    r"for\s+(?:breakfast|brunch|lunch|dinner|snacks?|supper|me|us|two|three|four|five|\d+|the\s+office)\b.*|"
+    r"in\s+(?:bengaluru|mumbai|delhi|hyderabad|chennai|pune)\b.*|"
+    r"from\s+.+)"
+)
 _NON_FOOD_EXCLUSION = re.compile(
     r"(?:hurry|rush|plans? after (?:dinner|lunch|breakfast)|"
     r"(?:a |any |extra )?(?:(?:disposable|plastic|wooden) )?"
-    r"(?:cutlery|utensils?|spoons?|forks?|napkins?)|ringing (?:the|my) bell)"
+    r"(?:cutlery|utensils?|spoons?|forks?|napkins?)|ringing (?:the|my) bell|"
+    r"(?:a )?(?:budget|limit)|spice)"
 )
+_ELLIPTICAL_AFFIRMATIVE = re.compile(
+    r"^(?:(?:my|our|the)\s+[a-z'-]+|he|she|they|[a-z'-]+)\s+(?:does|do|is|are|has|have)(?:\s+too)?$"
+)
+_ELLIPTICAL_CANNOT = re.compile(
+    r"^(?:(?:my|our|the)\s+[a-z'-]+|he|she|they|[a-z'-]+)\s+(?:cannot|can't|couldn't)$"
+)
+_CAN_EAT = re.compile(r"\bcan\s+(?:eat|have)\s+(.+)")
 _NO_ADDITIONAL_ALLERGIES = re.compile(r"i confirm no additional allergies[.!]?")
 
 
@@ -98,9 +116,27 @@ def _resolve_list(phrase: str) -> tuple[frozenset[str], bool]:
     return frozenset(found), unknown or not found
 
 
+def _clause_allergens(clause: str) -> tuple[frozenset[str], bool]:
+    prefix = _PREFIX.search(clause)
+    suffix = None if prefix else _SUFFIX.search(clause)
+    if match := prefix or suffix:
+        phrase = _SUBJECT.sub("", match[1]) if suffix else match[1]
+        return _resolve_list(phrase)
+    found = frozenset(
+        key
+        for key, alias in _ALLERGY_WORDS.items()
+        if re.search(rf"\b(?:{alias})\b", clause)
+    )
+    if found:
+        return found, False
+    return frozenset(), bool(_CUE.search(clause))
+
+
 def extract_allergy_clauses(text: str) -> list[AllergyClause]:
     normalized = re.sub(r"\balergic\b", "allergic", text.casefold().replace("’", "'"))
     declarations = []
+    last_negated_topic: tuple[frozenset[str], bool] | None = None
+    last_can_eat_topic: tuple[frozenset[str], bool] | None = None
     for clause in _clauses(normalized):
         subject = _SUBJECT.match(clause)
         recipient = (subject[1].strip() or None) if subject else None
@@ -111,6 +147,7 @@ def extract_allergy_clauses(text: str) -> list[AllergyClause]:
             declarations.append(
                 AllergyClause(clause, recipient, frozenset(), "negative")
             )
+            last_can_eat_topic = None
             if exception := _EXCEPTION.search(clause):
                 found, unknown = _resolve_list(exception[1])
                 declarations.append(
@@ -121,11 +158,48 @@ def extract_allergy_clauses(text: str) -> list[AllergyClause]:
                         "unresolved" if unknown else "positive",
                     )
                 )
+                last_negated_topic = None
             elif len(_CUE.findall(clause)) > 1:
                 declarations.append(
                     AllergyClause(clause, recipient, frozenset(), "unresolved")
                 )
+                last_negated_topic = None
+            else:
+                topic = _clause_allergens(clause)
+                last_negated_topic = topic if (topic[0] or topic[1]) else None
             continue
+        if last_negated_topic and _ELLIPTICAL_AFFIRMATIVE.fullmatch(clause):
+            found, unknown = last_negated_topic
+            declarations.append(
+                AllergyClause(
+                    clause,
+                    recipient or clause.split()[0],
+                    found,
+                    "unresolved" if unknown else "positive",
+                )
+            )
+            last_negated_topic = None
+            last_can_eat_topic = None
+            continue
+        if last_can_eat_topic and _ELLIPTICAL_CANNOT.fullmatch(clause):
+            found, unknown = last_can_eat_topic
+            declarations.append(
+                AllergyClause(
+                    clause,
+                    recipient or clause.split()[0],
+                    found,
+                    "unresolved" if unknown else "positive",
+                )
+            )
+            last_negated_topic = None
+            last_can_eat_topic = None
+            continue
+        last_negated_topic = None
+        if can_eat := _CAN_EAT.search(clause):
+            found, unknown = _resolve_list(can_eat[1])
+            last_can_eat_topic = (found, unknown) if found else None
+        else:
+            last_can_eat_topic = None
         free = frozenset(
             key
             for key, alias in _ALLERGY_WORDS.items()

@@ -173,6 +173,8 @@ async def start_turn(
             if row.pending_checkout
             else None
         )
+        if not approval_action and request.approval_id is None and pending is None:
+            decision = None
         baseline = memory.model_copy(deep=True)
         intent = interpret(text)
         changed = False

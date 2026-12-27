@@ -142,6 +142,8 @@ _GENERIC_FOOD_WORDS = _MEAL_OCCASIONS | {
     "best",
     "comfort",
     "delicious",
+    "dessert",
+    "desserts",
     "dairy-free",
     "gluten-free",
     "home-style",
@@ -151,14 +153,130 @@ _GENERIC_FOOD_WORDS = _MEAL_OCCASIONS | {
     "rice",
     "traditional",
 }
-_AMBIGUOUS_CATALOG_CUISINES = {"biryani", "desserts", "healthy", "seafood"}
+_AMBIGUOUS_CATALOG_CUISINES = {"biryani", "healthy", "seafood"}
+_CUISINE_REFERENCE_WORDS = {
+    "all",
+    "another",
+    "any",
+    "current",
+    "different",
+    "keep",
+    "new",
+    "other",
+    "previous",
+    "same",
+    "that",
+    "this",
+}
+_NON_CUISINE_MODIFIERS = {
+    "aloo",
+    "biryani",
+    "budget",
+    "budget-friendly",
+    "butter",
+    "cake",
+    "chaat",
+    "cheap",
+    "cheaper",
+    "cheese",
+    "chole",
+    "cold",
+    "curries",
+    "curry",
+    "dal",
+    "diet",
+    "dosa",
+    "early",
+    "else",
+    "extra",
+    "family",
+    "fast",
+    "favorite",
+    "favourite",
+    "first",
+    "fish",
+    "fresh",
+    "fried",
+    "garlic",
+    "gobi",
+    "gulab",
+    "halwa",
+    "hot",
+    "idli",
+    "jamun",
+    "keto",
+    "khichdi",
+    "kids",
+    "korma",
+    "kulcha",
+    "lassi",
+    "late",
+    "less",
+    "masala",
+    "momos",
+    "more",
+    "most",
+    "mushroom",
+    "mutton",
+    "naan",
+    "nearby",
+    "next",
+    "nice",
+    "noodles",
+    "office",
+    "onion",
+    "only",
+    "open",
+    "pakora",
+    "palak",
+    "paneer",
+    "paratha",
+    "party",
+    "pasta",
+    "pizza",
+    "prawn",
+    "prawns",
+    "pulao",
+    "raita",
+    "rajma",
+    "random",
+    "rasam",
+    "roti",
+    "salad",
+    "sambar",
+    "samosa",
+    "sandwich",
+    "seafood",
+    "second",
+    "shrimp",
+    "similar",
+    "soup",
+    "special",
+    "spinach",
+    "street",
+    "such",
+    "sweet",
+    "tandoori",
+    "tasty",
+    "third",
+    "tikka",
+    "tofu",
+    "tomato",
+    "top",
+    "top-rated",
+    "uttapam",
+    "vada",
+    "vegan",
+    "warm",
+    "yummy",
+}
 _EXPLICIT_CUISINE = re.compile(
     r"\bcuisine\s*:\s*(?P<label>[a-z-]+(?:\s+[a-z-]+){0,2}?)"
     r"(?=\s+(?:in|under|within|from|for)\b|[.!?;,]|$)"
     r"|\b(?P<modifier>(?:[a-z-]+\s+){0,2}[a-z-]+)\s+cuisine\b"
 )
 _FOOD_MODIFIER = re.compile(
-    r"\b([a-z-]+)\s+(?:food|dishes|restaurants|breakfast|brunch|lunch|dinner|supper)\b"
+    r"\b((?:[a-z-]+\s+){0,2}[a-z-]+)\s+(?:food|dishes|restaurants?|options?|breakfast|brunch|lunch|dinner|supper)\b"
 )
 _CITIES = ("Bengaluru", "Pune", "Mumbai", "Delhi", "Hyderabad", "Chennai")
 _NUMBERS = (
@@ -346,20 +464,21 @@ def mentions(text: str, value: str) -> bool:
 
 
 def cuisine_request(text: str, cuisines: tuple[str, ...]) -> tuple[str | None, bool]:
+    skip = _GENERIC_FOOD_WORDS | _STOP | _CUISINE_REFERENCE_WORDS
     explicit = _EXPLICIT_CUISINE.search(text)
     if explicit and explicit["label"]:
         label = explicit["label"]
         match = next((name for name in cuisines if name.casefold() == label), None)
         if match:
             return match, False
-        return (label, True) if label not in _GENERIC_FOOD_WORDS else (None, False)
+        return (label, True) if label not in skip else (None, False)
     if explicit and explicit["modifier"]:
         modifier = explicit["modifier"]
         for name in sorted(cuisines, key=len, reverse=True):
             if modifier.endswith(name.casefold()) and mentions(modifier, name):
                 return name, False
         words = modifier.split()
-        while words and words[0] in _GENERIC_FOOD_WORDS | _STOP:
+        while words and words[0] in skip:
             words.pop(0)
         if words:
             return " ".join(words), True
@@ -377,13 +496,30 @@ def cuisine_request(text: str, cuisines: tuple[str, ...]) -> tuple[str | None, b
     )
     if known:
         return known, False
-    match = _FOOD_MODIFIER.search(text)
-    if (
-        match
-        and match[1] not in _GENERIC_FOOD_WORDS
-        and not match[1].endswith(("-free", "-friendly", "-style"))
+    if re.search(r"\bdesserts?\b", text) and (
+        desserts := next(
+            (name for name in cuisines if name.casefold() == "desserts"), None
+        )
     ):
-        return match[1], True
+        return desserts, False
+    match = _FOOD_MODIFIER.search(text)
+    if match:
+        words = match[1].split()
+        while words and (
+            words[0] in skip | _NON_CUISINE_MODIFIERS
+            or words[0].endswith(("-free", "-friendly", "-style"))
+        ):
+            words.pop(0)
+        if words and not any(
+            word in skip | _NON_CUISINE_MODIFIERS
+            or word.endswith(("-free", "-friendly", "-style"))
+            for word in words
+        ):
+            candidate = " ".join(words)
+            known_match = next(
+                (name for name in cuisines if name.casefold() == candidate), None
+            )
+            return (known_match, False) if known_match else (candidate, True)
     return None, False
 
 
@@ -457,6 +593,20 @@ def update_constraints(
         memory.city = memory.cuisine = memory.restaurant_name = None
         memory.cuisine_unsupported = False
         memory.choices = []
+        memory.restaurant_names = {}
+    elif re.search(
+        r"\b(?:any|all|other|another|different)\s+cuisines?\b|"
+        r"\b(?:clear|forget)\s+(?:that|the)?\s*cuisine\b",
+        lower,
+    ):
+        memory.cuisine = None
+        memory.cuisine_unsupported = False
+
+    if wants_different_dishes(lower) or re.search(
+        r"\b(?:any|other|another|different)\s+restaurants?\b|\bfrom anywhere\b",
+        lower,
+    ):
+        memory.restaurant_name = None
 
     if cuisines:
         cuisine, unsupported = cuisine_request(lower, cuisines)
@@ -476,6 +626,8 @@ def update_constraints(
         memory.restaurant_name = restaurant[1]
     elif re.search(r"\bR\d{3}\b", text, re.IGNORECASE):
         memory.restaurant_name = None
+        memory.cuisine = None
+        memory.cuisine_unsupported = False
     result = SelectionLimits.model_validate(fields)
     changed = result != memory.limits or prior != (
         memory.cuisine,
