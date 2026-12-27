@@ -123,3 +123,23 @@ def test_only_complete_supported_list_resolves_ambiguity():
         True,
         False,
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Find spicy food arriving within 30 minutes.",
+        "Could you recommend a dosa without a disposable spoon?",
+        "No hurry; I am just browsing the menu.",
+        "I have no plans after dinner.",
+        "Can the cafe deliver without ringing the bell?",
+        "I confirm no additional allergies.",
+    ],
+)
+def test_ordinary_requests_and_explicit_correction_do_not_create_a_hold(text):
+    assert allergy_declaration(text) == (set(), False, False)
+
+
+def test_colon_does_not_let_a_negation_hide_another_diners_allergy():
+    text = "No allergies for me: the person eating this cannot have peanuts."
+    assert allergy_declaration(text) == ({"peanut"}, False, False)

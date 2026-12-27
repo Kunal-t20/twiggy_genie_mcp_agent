@@ -123,6 +123,11 @@ export function Composer({ send, stop, disabled, streaming }) {
     </div>
   )
 }
+function AssistantLink({ href, children }) {
+  return /^\/genie\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(href ?? '') ? (
+    <Link to={href}>{children}</Link>
+  ) : children
+}
 export function AssistantText({ text }) {
   if (!text) return null
   return (
@@ -133,7 +138,7 @@ export function AssistantText({ text }) {
       <div>
         <strong>Genie</strong>
         <div className="markdown">
-          <Markdown skipHtml disallowedElements={['img', 'a']} unwrapDisallowed>
+          <Markdown skipHtml disallowedElements={['img']} components={{ a: AssistantLink }}>
             {text}
           </Markdown>
         </div>

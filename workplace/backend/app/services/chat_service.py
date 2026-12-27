@@ -22,10 +22,12 @@ from app.agent.policies import (
     redact,
     update_constraints,
 )
+from app.agent.prompts import SOCIAL_REPLIES
 from app.agent.state import AgentState, Memory, PendingCheckout
 from app.agent.streaming import Event
 from app.core.commerce_errors import CommerceError
 from app.core.config import Settings
+from app.guardrails.allergy_language import allergy_clarification
 from app.models import User
 from app.models.conversation import Conversation, ConversationMessage
 from app.repositories.cart_repository import cart_lines, find_cart
@@ -44,6 +46,7 @@ from app.schemas.chat import (
     TurnMetrics,
 )
 from app.services.cart_service import get_cart
+from app.services.ordering_safety import unresolved_allergy_conversations
 from app.services.user_service import require_commerce_user
 
 logger = logging.getLogger(__name__)
@@ -72,6 +75,7 @@ class Turn:
     intent: Intent
     invalidated: bool
     safety_changed: bool
+    allergy_holds: tuple[UUID, ...]
 
 
 async def create_conversation(
@@ -174,13 +178,14 @@ async def start_turn(
         changed = False
         if not (approval_action or decision or request.approval_id):
             if intent.action == "reset_ordering_safety":
-                if await cart_lines(session, user.id):
-                    raise CommerceError(
-                        "CART_NOT_EMPTY",
-                        "Review and clear the cart before resetting these ordering restrictions.",
-                    )
-                memory = Memory(last_order_id=memory.last_order_id)
-                changed = True
+                if not await unresolved_allergy_conversations(session, user.id):
+                    if await cart_lines(session, user.id):
+                        raise CommerceError(
+                            "CART_NOT_EMPTY",
+                            "Review and clear the cart before resetting these ordering restrictions.",
+                        )
+                    memory = Memory(last_order_id=memory.last_order_id)
+                    changed = True
             else:
                 cuisines = await catalog_cuisines(session) if not intent.direct else ()
                 changed = update_constraints(
@@ -211,6 +216,7 @@ async def start_turn(
         session.add(user_message)
         await session.flush()
         user_message_id = user_message.id
+        allergy_holds = await unresolved_allergy_conversations(session, user.id)
     messages = [
         HumanMessage(content=message.content)
         if message.role == "user"
@@ -244,7 +250,62 @@ async def start_turn(
         intent,
         invalidated,
         safety_changed,
+        allergy_holds,
     )
+
+
+def _allergy_hold_blocks(turn: Turn) -> bool:
+    action = turn.intent.action
+    return (
+        bool(turn.allergy_holds)
+        and not turn.intent.secret_request
+        and (
+            turn.decision == "approve"
+            or turn.decision != "decline"
+            and action not in SOCIAL_REPLIES
+            and action
+            not in {
+                "view_cart",
+                "remove_cart_item",
+                "clear_cart",
+                "track_order",
+                "cancel_order",
+            }
+        )
+    )
+
+
+async def _invoke_agent(
+    turn: Turn,
+    settings: Settings,
+    provider: Any,
+    emit,
+    initial: AgentState,
+    metrics: TurnMetrics,
+) -> AgentState:
+    from app.agent.graph import graph
+
+    async with asyncio.timeout(settings.genie_turn_timeout):
+        async with connect_mcp(settings, turn.token) as mcp:
+            context = Execution(
+                settings,
+                turn.journal,
+                mcp,
+                provider,
+                emit,
+                turn.message,
+                turn.intent,
+                turn.profile,
+                turn.baseline,
+                turn.approval_ref,
+                turn.decision,
+                metrics,
+            )
+            return await graph.ainvoke(
+                initial,
+                config={"recursion_limit": settings.genie_max_graph_steps},
+                context=context,
+            )
 
 
 async def _run_turn(
@@ -289,29 +350,25 @@ async def _run_turn(
                 "selected_dishes": [dish.id for dish in baseline.choices],
                 "pending_clarification": baseline.pending_clarification,
             }
-            from app.agent.graph import graph
-
-            async with asyncio.timeout(settings.genie_turn_timeout):
-                async with connect_mcp(settings, turn.token) as mcp:
-                    context = Execution(
-                        settings,
-                        journal,
-                        mcp,
-                        provider,
-                        emit,
-                        turn.message,
-                        intent,
-                        turn.profile,
-                        baseline,
-                        turn.approval_ref,
-                        turn.decision,
-                        metrics,
-                    )
-                    result = await graph.ainvoke(
-                        initial,
-                        config={"recursion_limit": settings.genie_max_graph_steps},
-                        context=context,
-                    )
+            if _allergy_hold_blocks(turn):
+                earlier = (
+                    () if journal.memory.allergy_unresolved else turn.allergy_holds
+                )
+                raise TurnFailure(
+                    "ALLERGY_CLARIFICATION_REQUIRED", allergy_clarification(earlier)
+                )
+            if (
+                baseline.allergy_unresolved
+                and not journal.memory.allergy_unresolved
+                and intent.action is None
+            ):
+                result = {
+                    "final_response": "I recorded your clarification. Your saved diet and confirmed exclusions still apply. What would you like me to look for?"
+                }
+            else:
+                result = await _invoke_agent(
+                    turn, settings, provider, emit, initial, metrics
+                )
             text = result.get("final_response") or "What would you like me to look for?"
             succeeded = not result.get("error")
         except Exception as error:  # noqa: BLE001 - Provider and MCP exceptions must never reach SSE.

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { GeniePage } from '../src/pages/GeniePage'
+import { AssistantText } from '../src/components/chat/ChatContent'
 import { CartPanel } from '../src/components/cart/CartPanel'
 import { useAuthStore } from '../src/stores/auth.store'
 import { resetChat } from '../src/stores/chat.store'
@@ -271,4 +272,16 @@ it('renders the final assistant explanation once when an error event carries it 
   await userEvent.type(screen.getByRole('textbox', { name: 'Message Genie' }), 'Add one D0010.')
   await userEvent.click(screen.getByRole('button', { name: 'Send message' }))
   await waitFor(() => expect(screen.getAllByText(message)).toHaveLength(1))
+})
+
+
+it('links to an earlier Genie chat without making arbitrary assistant links clickable', () => {
+  const path = '/genie/12345678-1234-1234-1234-123456789abc'
+  render(
+    <MemoryRouter>
+      <AssistantText text={`Review [earlier chat](${path}) or [external site](https://example.org).`} />
+    </MemoryRouter>,
+  )
+  expect(screen.getByRole('link', {name: 'earlier chat'})).toHaveAttribute('href', path)
+  expect(screen.queryByRole('link', {name: 'external site'})).not.toBeInTheDocument()
 })

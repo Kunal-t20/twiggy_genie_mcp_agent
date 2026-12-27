@@ -3,7 +3,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.agent.state import Memory
-from app.guardrails.allergy_language import allergy_declaration
+from app.guardrails.allergy_language import (
+    allergy_declaration,
+    confirms_no_additional_allergies,
+)
 from app.guardrails.validator import stricter_diet
 from app.schemas.restaurant import SelectionLimits
 
@@ -419,7 +422,9 @@ def update_constraints(
 
     allergens, unresolved, explicit_resolution = allergy_declaration(text)
     fields["exclude_allergens"] = sorted(set(fields["exclude_allergens"]) | allergens)
-    if unresolved:
+    if memory.allergy_unresolved and confirms_no_additional_allergies(text):
+        memory.allergy_unresolved = False
+    elif unresolved:
         memory.allergy_unresolved = True
     elif explicit_resolution and allergens:
         memory.allergy_unresolved = False

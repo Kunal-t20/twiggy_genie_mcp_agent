@@ -24,6 +24,8 @@ from app.agent.policies import (
 )
 from app.agent.state import Memory, PendingCheckout
 from app.core.config import Settings
+from app.guardrails.allergy_language import allergy_clarification
+from app.models.cart import MAX_QUANTITY
 from app.schemas.cart import CartView
 from app.schemas.chat import TurnMetrics
 from app.schemas.dish import RestaurantMatch, RestaurantMenu
@@ -43,6 +45,21 @@ _RESULTS = {
 }
 
 _MESSAGES = {
+    "ALLERGY_CLARIFICATION_REQUIRED": allergy_clarification(),
+    "SAFETY_DATA_UNAVAILABLE": "I can't verify this dish's allergy labels. Please choose a different dish.",
+    "DISH_NOT_FOUND": "I couldn't find that dish. Choose a dish from the current menu or cart.",
+    "INVALID_QUANTITY": f"Choose a whole-number quantity from 1 to {MAX_QUANTITY}.",
+    "PRICE_LIMIT_EXCEEDED": "This dish is over your price limit. Choose a cheaper dish or tell me your new limit.",
+    "SPICE_CONSTRAINT": "This dish does not meet your requested spice level. Choose another dish or adjust the spice preference.",
+    "INVALID_CONFIRMATION": "This checkout confirmation is no longer valid. Request a new preview.",
+    "CONFIRMATION_CONSUMED": "This confirmation was already used. Check your order history before placing another order.",
+    "CONFIRMATION_REQUIRED": "Review and approve a checkout preview before placing an order.",
+    "ADDITIONAL_CONFIRMATION_REQUIRED": "Review the additional approval for this exact checkout total.",
+    "ACCOUNT_UNAVAILABLE": "Your account is unavailable. Sign in with an active account to continue.",
+    "AUTHENTICATION_REQUIRED": "Your session could not be verified. Sign in again to continue.",
+    "DELIVERY_LOCATION_UNAVAILABLE": "Check the delivery address and city on your profile before ordering.",
+    "INVALID_BUDGET": "Enter a valid budget in rupees.",
+    "INVALID_ARGUMENTS": "I couldn't use those details. Restate the dish, quantity, or limits you want.",
     "DIETARY_VIOLATION": "That dish conflicts with your dietary preference. I can look for a compatible alternative.",
     "ALLERGEN_VIOLATION": "That dish lists an excluded allergen. I can look for an alternative based on the catalog labels.",
     "EMPTY_CART": "Your cart is empty. Choose a dish before checking out.",
@@ -61,9 +78,10 @@ _MESSAGES = {
 
 
 class TurnFailure(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, stop_turn: bool = False) -> None:
         super().__init__(message)
         self.code = code
+        self.stop_turn = stop_turn
 
 
 @dataclass
@@ -246,7 +264,11 @@ class Execution:
                 status="error",
                 code=failure.code,
             )
-            raise TurnFailure(failure.code, message) from None
+            raise TurnFailure(
+                failure.code,
+                message,
+                stop_turn=isinstance(error, ToolFailure) and not error.uncertain,
+            ) from None
 
         self.results.append((name, result))
         if name in _MUTATING:

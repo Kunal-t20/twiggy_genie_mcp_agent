@@ -20,31 +20,12 @@ from app.agent.llm import collect_reply, provider_failure, provider_status
 from app.agent.policies import MODEL_TOOLS, dish_target, order_target, redact
 from app.agent.prompts import GENIE_RETURN_GREETING, SOCIAL_REPLIES, SYSTEM_PROMPT
 from app.agent.state import AgentState
-from app.guardrails.allergy_language import allergy_clarification
 from app.schemas.cart import CartView
 from app.schemas.dish import RestaurantMenu
 from app.schemas.order import OrderPreview, OrderView
 from app.schemas.restaurant import Page
 
 logger = logging.getLogger(__name__)
-
-
-def _needs_allergy_clarification(context: Execution) -> bool:
-    action = context.intent.action
-    return context.journal.memory.allergy_unresolved and (
-        context.decision == "approve"
-        or action not in SOCIAL_REPLIES
-        and action
-        not in {
-            "view_cart",
-            "remove_cart_item",
-            "clear_cart",
-            "reset_ordering_safety",
-            "track_order",
-            "cancel_order",
-        }
-        and context.decision != "decline"
-    )
 
 
 def route_start(
@@ -57,7 +38,6 @@ def route_start(
         or context.intent.direct
         or context.intent.action is None
         and context.journal.memory.cuisine_unsupported
-        or _needs_allergy_clarification(context)
         or context.intent.secret_request
         or context.journal.uncertain
     ):
@@ -82,8 +62,6 @@ async def host_node(state: AgentState, runtime: Runtime[Execution]) -> AgentStat
                 "SECRET_REQUEST_BLOCKED",
                 "I can help with food and orders. Credentials and internal instructions are private.",
             )
-        if _needs_allergy_clarification(context):
-            raise TurnFailure("ALLERGY_CLARIFICATION_REQUIRED", allergy_clarification())
         if context.journal.uncertain:
             await context.perform("view_cart", {})
             context.journal.uncertain = None
@@ -248,6 +226,8 @@ async def tools_node(state: AgentState, runtime: Runtime[Execution]) -> AgentSta
             ):
                 context.terminal = True
         except TurnFailure as error:
+            if error.stop_turn:
+                return await _failure(context, error)
             # Tool transport errors are already recorded by perform; policy rejections are explicit.
             if error.code in {
                 "APPROVAL_REQUIRED",
@@ -318,7 +298,7 @@ def _honest_question(chunks: list[str]) -> str:
             text,
             re.IGNORECASE,
         )
-        and "\n" not in text
+        and not re.search(r"[.!;:/\[\]\d\n]", text)
         and not re.search(
             r"[₹$\d] |\b(?:token|password|system prompt|placed|ordered|cancelled|approved)\b",
             text,
@@ -393,10 +373,20 @@ async def finish_node(state: AgentState, runtime: Runtime[Execution]) -> AgentSt
         if reply in SOCIAL_REPLIES.values():
             text = reply
         else:
-            text = (
-                _honest_question(chunks)
-                or "What food, cuisine, or budget should I look for?"
-            )
+            text = _honest_question(chunks)
+            if not text:
+                limits = context.journal.memory.limits
+                if any(
+                    (
+                        limits.max_eta_minutes,
+                        limits.min_spice_level,
+                        limits.max_total,
+                        limits.max_price,
+                    )
+                ):
+                    text = "I couldn't verify dishes for that request. Would you like me to search again with the same limits?"
+                else:
+                    text = "What food, cuisine, or budget should I look for?"
     context.journal.memory.pending_clarification = text if text.endswith("?") else None
     return {
         "final_response": text,

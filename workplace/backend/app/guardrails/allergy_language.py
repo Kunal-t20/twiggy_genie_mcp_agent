@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass
 from typing import Literal
+from uuid import UUID
 
 _ALLERGY_WORDS = {
     "peanut": r"peanuts?|groundnuts?|penauts?|penuts?",
@@ -24,7 +25,7 @@ _SUFFIX = re.compile(r"(.+?)\s+(?:se\s+)?allerg(?:y|ies)(?:\s+hai)?$")
 _EXCLUSION = re.compile(r"\b(?:no|without|avoid|exclude|bina)\s+(.+)")
 _SUBJECT = re.compile(r"^(.*?)\b(?:has|have|with|for|ko)\s+(?:(?:a|an|both)\s+)?")
 _LIST = re.compile(r"\s*(?:,|/|\band\b|\bor\b|\baur\b|\bya\b)\s*")
-_CONNECTOR = re.compile(r"[,;]|[.!?]|\b(?:and|also|but|while|whereas|aur)\b|[??]")
+_CONNECTOR = re.compile(r"[,;:]|[.!?]|\b(?:and|also|but|while|whereas|aur)\b|[??]")
 _NEW_CLAUSE = re.compile(
     r"^(?:(?:also|and)\s+)*(?:i\b|we\b|my\b|our\b|he\b|she\b|they\b|"
     r"mere\b|meri\b|mujhe\b|hume\b|has\b|have\b|allergic\b|cannot\b|can't\b|avoid\b|"
@@ -32,17 +33,19 @@ _NEW_CLAUSE = re.compile(
 )
 _NEGATED = re.compile(
     r"\b(?:not allergic|no longer allergic|don't have|do not have|"
-    r"no allerg(?:y|ies)|allerg(?:y|ies) nahi)\b"
+    r"no (?:additional )?allerg(?:y|ies)|allerg(?:y|ies) nahi)\b"
 )
 _EXCEPTION = re.compile(r"\b(?:except|other than|apart from)\s+(.+)")
 _NAMED_CLAUSE = re.compile(
     r"^(?:[a-z'-]+\s+){1,3}(?:has|have|is|are)\s+[^.!?;,]{0,40}\ballerg(?:ic|y|ies)\b"
 )
 _TAIL = re.compile(r"\s+(?:please|foods?|dishes|today|ke bina|nahi|mat do)\b.*")
-_CLARIFICATION = (
-    "Which allergens should I exclude? Please reply with the complete list, "
-    "for example, 'The only allergies are peanuts and soy.'"
+_NON_FOOD_EXCLUSION = re.compile(
+    r"(?:hurry|rush|plans? after (?:dinner|lunch|breakfast)|"
+    r"(?:a |any |extra )?(?:(?:disposable|plastic|wooden) )?"
+    r"(?:cutlery|utensils?|spoons?|forks?|napkins?)|ringing (?:the|my) bell)"
 )
+_NO_ADDITIONAL_ALLERGIES = re.compile(r"i confirm no additional allergies[.!]?")
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,8 @@ def _clauses(text: str):
         if (
             marker in ".!?;??"
             or marker in {"but", "while", "whereas"}
+            or marker == ":"
+            and (_PREFIX.search(right) or _CUE.search(right))
             or _NEW_CLAUSE.match(right)
             or _NAMED_CLAUSE.match(right)
             or _SUFFIX.search(left)
@@ -144,6 +149,12 @@ def extract_allergy_clauses(text: str) -> list[AllergyClause]:
                 recipient, phrase = hindi.groups()
         elif prefix and not recipient:
             recipient = clause[: prefix.start()].strip() or None
+        if (
+            exclusion
+            and _NON_FOOD_EXCLUSION.fullmatch(phrase)
+            and not _CUE.search(clause)
+        ):
+            continue
         if exclusion and re.match(
             r"(?:more than|less than|too much|(?:very )?spicy|spending|preference|need)\b",
             phrase,
@@ -174,5 +185,25 @@ def allergy_declaration(text: str) -> tuple[set[str], bool, bool]:
     )
 
 
-def allergy_clarification() -> str:
-    return _CLARIFICATION
+def confirms_no_additional_allergies(text: str) -> bool:
+    return bool(_NO_ADDITIONAL_ALLERGIES.fullmatch(text.strip().casefold()))
+
+
+def allergy_clarification(earlier: tuple[UUID, ...] = ()) -> str:
+    question = "Which allergens should I exclude from this order?"
+    if earlier:
+        links = ", ".join(
+            f"[Earlier chat {index}](/genie/{conversation_id})"
+            for index, conversation_id in enumerate(earlier[:5], 1)
+        )
+        question += f" An unresolved allergy was saved in {links}. Reply in the chat that recorded it."
+        if len(earlier) > 5:
+            question += " Other chats may also need clarification."
+    else:
+        question += " Reply in the chat where you mentioned the allergy."
+    return question + (
+        " List all confirmed allergies, for example: 'The only allergies are shellfish and soy.'"
+        " If the warning was a mistake and there is nothing else to exclude, reply:"
+        " 'I confirm no additional allergies'. Saved and already confirmed exclusions stay in effect."
+        " If you are still unsure, ordering stays paused."
+    )

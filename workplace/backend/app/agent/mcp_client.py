@@ -61,7 +61,7 @@ class GenieMCP:
                 code = "MCP_ERROR"
             raise ToolFailure(
                 code,
-                "The commerce service rejected this operation.",
+                "I couldn't complete that request. Check the search or cart details, then try again.",
                 uncertain=code in {"MCP_ERROR", "INTERNAL_ERROR"},
             )
         if not isinstance(data, dict):
