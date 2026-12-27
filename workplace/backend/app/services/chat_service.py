@@ -277,6 +277,21 @@ def _allergy_hold_blocks(turn: Turn) -> bool:
     )
 
 
+def _needs_mcp(turn: Turn) -> bool:
+    if turn.intent.secret_request:
+        return False
+    if turn.journal.uncertain:
+        return True
+    if turn.decision == "decline" and (
+        turn.approval_ref is not None or turn.journal.pending is not None
+    ):
+        return False
+    action = turn.intent.action
+    if action is None and turn.journal.memory.cuisine_unsupported:
+        return False
+    return not (action in SOCIAL_REPLIES or action == "reset_ordering_safety")
+
+
 async def _invoke_agent(
     turn: Turn,
     settings: Settings,
@@ -288,6 +303,26 @@ async def _invoke_agent(
     from app.agent.graph import graph
 
     async with asyncio.timeout(settings.genie_turn_timeout):
+        if not _needs_mcp(turn):
+            context = Execution(
+                settings,
+                turn.journal,
+                None,
+                provider,
+                emit,
+                turn.message,
+                turn.intent,
+                turn.profile,
+                turn.baseline,
+                turn.approval_ref,
+                turn.decision,
+                metrics,
+            )
+            return await graph.ainvoke(
+                initial,
+                config={"recursion_limit": settings.genie_max_graph_steps},
+                context=context,
+            )
         async with connect_mcp(settings, turn.token) as mcp:
             context = Execution(
                 settings,

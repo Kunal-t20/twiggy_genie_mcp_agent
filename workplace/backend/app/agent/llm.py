@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
-from langchain_core.messages import AIMessageChunk, HumanMessage
+from langchain_core.messages import AIMessageChunk
 from mcp.types import Tool
 
 from app.core.config import Settings
@@ -75,7 +75,6 @@ class ChatProvider:
         self.settings = settings
         self._model = None
         self._probe = asyncio.Lock()
-        self._verified = False
 
     def _load(self):
         config = self.settings
@@ -90,6 +89,12 @@ class ChatProvider:
         if config.genie_provider == "gemini":
             from langchain_google_genai import ChatGoogleGenerativeAI
 
+            model_name = config.genie_model.lower()
+            thinking_kwargs: dict[str, Any] = (
+                {"thinking_level": "minimal"}
+                if "gemini-3" in model_name
+                else {"thinking_budget": 0}
+            )
             return ChatGoogleGenerativeAI(
                 model=config.genie_model,
                 api_key=config.genie_api_key,
@@ -98,6 +103,7 @@ class ChatProvider:
                 request_timeout=config.genie_model_timeout,
                 retries=1,
                 include_thoughts=False,
+                **thinking_kwargs,
             )
         from langchain_groq import ChatGroq
 
@@ -114,37 +120,6 @@ class ChatProvider:
         async with self._probe:
             if self._model is None:
                 self._model = self._load()
-            if not self._verified:
-                probe = {
-                    "type": "function",
-                    "function": {
-                        "name": "verify_genie_tool_support",
-                        "description": "Verify the model can propose a tool call.",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {"value": {"type": "string"}},
-                            "required": ["value"],
-                        },
-                    },
-                }
-                async with asyncio.timeout(self.settings.genie_model_timeout):
-                    reply = await self._model.bind_tools(
-                        [probe], tool_choice="verify_genie_tool_support"
-                    ).ainvoke(
-                        [
-                            HumanMessage(
-                                content="Call verify_genie_tool_support with value ready."
-                            )
-                        ]
-                    )
-                if not any(
-                    call["name"] == "verify_genie_tool_support"
-                    for call in reply.tool_calls
-                ):
-                    raise ProviderConfigurationError(
-                        "The configured model did not demonstrate tool calling."
-                    )
-                self._verified = True
         definitions = [
             {
                 "type": "function",

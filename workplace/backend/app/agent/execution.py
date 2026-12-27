@@ -88,7 +88,7 @@ class TurnFailure(Exception):
 class Execution:
     settings: Settings
     journal: TurnJournal
-    mcp: GenieMCP
+    mcp: GenieMCP | None
     provider: Any
     emit: Callable[..., Awaitable[None]]
     message: str
@@ -193,7 +193,7 @@ class Execution:
                 "This turn reached its tool limit. Continue with a new message.",
             )
         self.metrics.tool_calls += 1
-        if name not in _RESULTS or name not in self.mcp.tools:
+        if name not in _RESULTS or self.mcp is None or name not in self.mcp.tools:
             raise TurnFailure("TOOL_UNAVAILABLE", "That commerce tool is unavailable.")
         effective = self.plan_arguments(name, arguments, trusted=trusted)
         try:

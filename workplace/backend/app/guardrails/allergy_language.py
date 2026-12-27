@@ -63,7 +63,10 @@ _ELLIPTICAL_CANNOT = re.compile(
     r"^(?:(?:my|our|the)\s+[a-z'-]+|he|she|they|[a-z'-]+)\s+(?:cannot|can't|couldn't)$"
 )
 _CAN_EAT = re.compile(r"\bcan\s+(?:eat|have)\s+(.+)")
-_NO_ADDITIONAL_ALLERGIES = re.compile(r"i confirm no additional allergies[.!]?")
+_NO_ADDITIONAL_ALLERGIES = re.compile(
+    r"(?:(?:i confirm |there are )?no (?:additional|other|more) allergies|"
+    r"none|nothing else)[.!]?"
+)
 
 
 @dataclass(frozen=True)

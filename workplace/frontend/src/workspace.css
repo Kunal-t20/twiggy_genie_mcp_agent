@@ -533,6 +533,12 @@
   margin-top: 0.15rem;
   overflow-wrap: anywhere;
 }
+.markdown a {
+  color: var(--color-accent-hover);
+  font-weight: 750;
+  text-decoration: underline;
+  text-underline-offset: 0.18rem;
+}
 .markdown ul,
 .markdown ol {
   padding-inline-start: 1.25rem;
