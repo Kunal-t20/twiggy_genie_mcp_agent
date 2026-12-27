@@ -2,6 +2,33 @@
 
 The FastAPI service provides the PostgreSQL catalog, JWT authentication, user preferences, competition evaluation accounts, and simulated commerce. Use Python 3.13, uv, and PostgreSQL 16 for local development.
 
+## Production verification
+
+- [Vercel frontend](https://twiggy-genie-mcp-agent.vercel.app). The production SPA deep link and the new clarification-link client code were verified.
+- [Render backend](https://twiggy-genie-mcp-agent.onrender.com). [Health](https://twiggy-genie-mcp-agent.onrender.com/health) returned HTTP 200 with a healthy database.
+- [MCP endpoint](https://twiggy-genie-mcp-agent.onrender.com/mcp). Authenticated initialization negotiated Streamable HTTP protocol version 2025-11-25 and discovered 11 tools. An unauthenticated request returned HTTP 401.
+
+The hosted verification targeted application commit [`29dbe9a`](https://github.com/Kunal-t20/twiggy_genie_mcp_agent/commit/29dbe9a5d57f52775ccdb509dd6b3c416b10f711). A read-only check of the configured Neon database verified 120 restaurants, 3,000 dishes, zero orphans, and source-matching restaurant IDs and dish assignments.
+
+With a disposable Pune account, the original spicy-food query returned five options on a fresh profile. An existing test account with an unresolved allergy received a link to the source chat without calling the model or a tool. The shared hold still blocked REST and external MCP. After explicit clarification, the query returned four compatible options and the saved shellfish exclusion remained. A soy-labelled cart add returned an allergen violation on one tool call. The separate checkout smoke added a compatible dish, showed a 228 INR preview, and placed one simulated order after explicit confirmation. The account had zero orders before approval. MCP tracking returned PLACED. A separate 2,280 INR preview required a second approval. Declining that approval left zero orders.
+
+### Hosted evaluation
+
+The 40 repository cases in [dataset/intents.json](../../dataset/intents.json) ran on the deployed backend with one disposable evaluation account per case. The check used streamed replies and tool outcomes against fixture expectations. Unexpected allergy holds count as failures. A case that could not demonstrate the expected additional approval is inconclusive. This is the repository fixture run.
+
+| Pass | Passed | Failed | Inconclusive | Transport errors |
+| --- | ---: | ---: | ---: | ---: |
+| First pass | 29 | 5 | 1 | 5 |
+| After the transport-only retry | 32 | 5 | 1 | 2 |
+
+The retries passed cases 3, 6, 24. Cases 9, 10 still had transport errors. Unexpected safety holds failed cases 7, 14, 21, 28, 35. Case 5 did not reach a qualifying preview for the second-approval assertion. The evaluation created 0 orders in both passes. First-pass completed streams had a median server-reported turn time of 9.73 seconds and a p95 of 14.74 seconds.
+
+### Remaining submission blockers
+
+- The independent audit's elliptical allergy declaration, "I don't have a peanut allergy; my guest does," still yields no exclusion and no clarification. The separate earlier audit also found some explicitly unsupported cuisine requests can broaden to unrelated catalog results.
+- The hosted evaluation reproduced an unnecessary allergy hold for "a vegetarian dinner without dairy under 350." A recognized ingredient exclusion followed by a budget must still be handled safely and usefully.
+- The first hosted search smoke hit the 15-second model timeout. Its read-only rerun succeeded. Catalog allergen labels do not account for kitchen cross-contact, and delivery estimates are simulated.
+
 ## Run locally
 
 Run these commands from `workplace/backend`. Keep the local PostgreSQL container running. The backend reads `.env` from its own directory. For a new setup, copy `.env.example` to `.env`, set `DATABASE_URL` to the active PostgreSQL login, and generate an independent random `SECRET_KEY`. URL-encode special characters in the database password.
@@ -66,7 +93,7 @@ $eval = Invoke-RestMethod "$api/api/eval/token" -Method Post -ContentType 'appli
 Invoke-RestMethod "$api/api/users/me" -Headers @{ Authorization = "Bearer $($eval.token)" }
 ```
 
-Public provisioning can consume CPU and database storage through repeated requests. Argon2 work runs off the event loop with bounded concurrency. Requests are accepted without an authentication gate or application rate limit, and evaluation accounts persist without automatic cleanup. This prototype provides expiring access tokens and per-request account checks. Email verification, password reset, refresh tokens, and individual token revocation are outside its scope.
+Public provisioning can consume CPU and database storage through repeated requests. Argon2 work runs off the event loop with bounded concurrency. Token requests do not require authentication. The Render blueprint configures a shared 40-request rolling-minute limit for the single worker. Evaluation accounts persist without automatic cleanup. This prototype provides expiring access tokens and per-request account checks. Email verification, password reset, refresh tokens, and individual token revocation are outside its scope.
 
 ## Environment and database configuration
 
