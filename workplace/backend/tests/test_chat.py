@@ -1065,6 +1065,16 @@ async def test_pune_spicy_search_and_account_allergy_hold(genie_live):
                 in find(blocked, "text_delta")[0]["text"]
             )
             assert "Which allergens" in find(blocked, "text_delta")[0]["text"]
+        for conversation in (another, lead):
+            partial = await say(http, headers, conversation, "soy product")
+            assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(partial)
+            assert not find(partial, "tool_start")
+            text = find(partial, "text_delta")[0]["text"]
+            assert "The only allergy is soy." in text
+            if conversation == another:
+                assert "/genie/" + lead.rsplit("/", 1)[1] in text
+            else:
+                assert "in this chat" in text
         assert len(model.inputs) == before
         blocked_rest = await http.get("/api/restaurants", headers=headers)
         assert blocked_rest.json()["detail"]["code"] == "ALLERGY_CLARIFICATION_REQUIRED"
@@ -1086,9 +1096,7 @@ async def test_pune_spicy_search_and_account_allergy_hold(genie_live):
         assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(wrong_chat)
         reset = await say(http, headers, lead, "Reset ordering restrictions.")
         assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(reset)
-        clarified = await say(
-            http, headers, lead, "The only allergies are shellfish and soy."
-        )
+        clarified = await say(http, headers, lead, "The only allergy is soy.")
         assert "recorded your clarification" in find(clarified, "text_delta")[0]["text"]
         assert (await http.get("/api/restaurants", headers=headers)).is_success
         after = (await http.get("/api/users/me", headers=headers)).json()

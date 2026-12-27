@@ -189,13 +189,35 @@ def confirms_no_additional_allergies(text: str) -> bool:
     return bool(_NO_ADDITIONAL_ALLERGIES.fullmatch(text.strip().casefold()))
 
 
-def allergy_clarification(earlier: tuple[UUID, ...] = ()) -> str:
+def allergy_clarification(earlier: tuple[UUID, ...] = (), *, reply: str = "") -> str:
+    links = ", ".join(
+        f"[Earlier chat {index}](/genie/{conversation_id})"
+        for index, conversation_id in enumerate(earlier[:5], 1)
+    )
+    fragment = reply.strip().casefold().rstrip(".!?")
+    candidate = next(
+        (
+            label.replace("_", " ")
+            for label, alias in _ALLERGY_WORDS.items()
+            if re.fullmatch(rf"(?:{alias})(?: products?)?", fragment)
+        ),
+        None,
+    )
+    if candidate:
+        if len(earlier) == 1:
+            location = f"in {links}"
+        elif earlier:
+            location = f"in the chat that recorded it ({links})"
+        else:
+            location = "in this chat"
+        return (
+            f"If {candidate} is the full allergy list for this clarification, reply "
+            f"{location} with 'The only allergy is {candidate}.' "
+            "If there are others, list them together. Saved and confirmed exclusions still apply."
+        )
+
     question = "Which allergens should I exclude from this order?"
     if earlier:
-        links = ", ".join(
-            f"[Earlier chat {index}](/genie/{conversation_id})"
-            for index, conversation_id in enumerate(earlier[:5], 1)
-        )
         question += f" An unresolved allergy was saved in {links}. Reply in the chat that recorded it."
         if len(earlier) > 5:
             question += " Other chats may also need clarification."

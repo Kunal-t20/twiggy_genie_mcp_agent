@@ -355,7 +355,8 @@ async def _run_turn(
                     () if journal.memory.allergy_unresolved else turn.allergy_holds
                 )
                 raise TurnFailure(
-                    "ALLERGY_CLARIFICATION_REQUIRED", allergy_clarification(earlier)
+                    "ALLERGY_CLARIFICATION_REQUIRED",
+                    allergy_clarification(earlier, reply=turn.message),
                 )
             if (
                 baseline.allergy_unresolved
