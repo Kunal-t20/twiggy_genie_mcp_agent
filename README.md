@@ -66,7 +66,6 @@ Open `http://localhost:5173`. Vite proxies `/api` requests (including SSE chat s
 ## Key capabilities
 
 - **Safety-first guardrails**: Enforces user-stored and conversation-scoped dietary preferences (`jain`, `veg`, `eggetarian`, `nonveg`), allergen exclusions (`dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`), item/total spending limits, and delivery ETA bounds across SQL queries, cart mutations, and checkout previews.
-- **Unresolved allergy holds**: Ambiguous or unsupported allergy statements block ordering across the account's shared cart and REST/MCP/chat endpoints until explicitly clarified in the conversation that raised the hold.
 - **Two-stage human checkout approval**: `preview_order` creates an expiring checkout snapshot (`confirmation_id`); the model cannot call `place_order`. Placement requires an explicit human `/approve` (or `approval_id`-bound confirmation), with a separate second approval stage when the order exceeds the active budget or ₹2,000.
 - **SSE streaming & durable state**: Conversations, messages, safe tool traces, and pending checkouts persist in PostgreSQL with per-conversation turn leases (`409` on concurrent turns) and no automatic retry of uncertain writes.
 

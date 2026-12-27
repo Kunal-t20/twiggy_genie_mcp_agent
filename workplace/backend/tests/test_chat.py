@@ -915,25 +915,21 @@ async def test_shared_cart_and_checkout_enforce_recipient_restrictions(
 
 
 @pytest.mark.asyncio
-async def test_unknown_allergy_survives_new_turns_and_blocks_direct_rest(genie_live):
+async def test_unrecognized_allergy_does_not_block_catalog_or_cart(genie_live):
     async with genie_live() as (http, model):
         headers = await auth(http)
         conversation = await create(http, headers)
-        for message in (
-            "My friend has a sesame allergy.",
-            "Find vegetarian food under 300.",
-        ):
-            response = await say(http, headers, conversation, message)
-            assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(response)
-            assert not find(response, "tool_start")
-        another = await create(http, headers)
-        blocked = await say(http, headers, another, "Add one D0005.")
-        assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(blocked)
-        rest = await http.post(
-            "/api/cart/items", headers=headers, json={"dish_id": "D0005", "quantity": 1}
+        model.script.append(calls(("search_restaurants", {})))
+        await say(http, headers, conversation, "My friend has a sesame allergy.")
+        search = await say(
+            http, headers, conversation, "Find vegetarian food under 300."
         )
-        assert rest.json()["detail"]["code"] == "ALLERGY_CLARIFICATION_REQUIRED"
-        assert not model.inputs
+        assert "ALLERGY_CLARIFICATION_REQUIRED" not in codes(search)
+        assert find(search, "recommendations")[0]["items"]
+        another = await create(http, headers)
+        added = await say(http, headers, another, "Add one D0005.")
+        assert "ALLERGY_CLARIFICATION_REQUIRED" not in codes(added)
+        assert find(added, "cart_updated")[-1]["cart"]["items"][0]["dish_id"] == "D0005"
 
 
 @pytest.mark.asyncio
@@ -1045,7 +1041,7 @@ def test_cuisine_parsing_respects_actual_catalog_categories(message, expected):
 
 
 @pytest.mark.asyncio
-async def test_pune_spicy_search_and_account_allergy_hold(genie_live):
+async def test_pune_spicy_search_and_saved_allergens(genie_live):
     async with genie_live() as (http, model):
         headers = await auth(http, city="Pune", allergens=("shellfish",))
         lead = await create(http, headers)
@@ -1058,78 +1054,22 @@ async def test_pune_spicy_search_and_account_allergy_hold(genie_live):
         assert args["open_only"] and args["limit"] == 5
         assert (await http.get("/api/restaurants", headers=headers)).is_success
 
-        holding = await say(http, headers, lead, "My guest has a sesame allergy.")
-        assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(holding)
         another = await create(http, headers)
-        before = len(model.inputs)
-        for _ in range(2):
-            blocked = await say(http, headers, another, query)
-            assert not find(blocked, "tool_start")
-            assert (
-                "/genie/" + lead.rsplit("/", 1)[1]
-                in find(blocked, "text_delta")[0]["text"]
-            )
-            assert "Which allergens" in find(blocked, "text_delta")[0]["text"]
-        for conversation in (another, lead):
-            partial = await say(http, headers, conversation, "soy product")
-            assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(partial)
-            assert not find(partial, "tool_start")
-            text = find(partial, "text_delta")[0]["text"]
-            assert "The only allergy is soy." in text
-            if conversation == another:
-                assert "/genie/" + lead.rsplit("/", 1)[1] in text
-            else:
-                assert "in this chat" in text
-        assert len(model.inputs) == before
-        blocked_rest = await http.get("/api/restaurants", headers=headers)
-        assert blocked_rest.json()["detail"]["code"] == "ALLERGY_CLARIFICATION_REQUIRED"
-
-        async with (
-            httpx.AsyncClient(headers=headers, trust_env=False) as transport_http,
-            streamable_http_client(
-                str(http.base_url.join("/mcp")), http_client=transport_http
-            ) as transport,
-            ClientSession(transport[0], transport[1]) as mcp,
-        ):
-            await mcp.initialize()
-            result = await mcp.call_tool("search_restaurants", {})
-            assert result.structuredContent["code"] == "ALLERGY_CLARIFICATION_REQUIRED"
-
-        wrong_chat = await say(
-            http, headers, another, "The only allergies are shellfish."
-        )
-        assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(wrong_chat)
-        reset = await say(http, headers, lead, "Reset ordering restrictions.")
-        assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(reset)
-        clarified = await say(http, headers, lead, "The only allergy is soy.")
-        assert "recorded your clarification" in find(clarified, "text_delta")[0]["text"]
-        assert (await http.get("/api/restaurants", headers=headers)).is_success
-        after = (await http.get("/api/users/me", headers=headers)).json()
-        assert after["allergens"] == ["shellfish"]
-        assert after["diet"] == "veg"
         model.script.append(calls(("search_restaurants", {})))
         repeated = await say(http, headers, another, query)
         assert len(find(repeated, "tool_start")) == 1 and not find(repeated, "error")
+        after = (await http.get("/api/users/me", headers=headers)).json()
+        assert after["allergens"] == ["shellfish"]
+        assert after["diet"] == "veg"
 
 
 @pytest.mark.asyncio
-async def test_conservative_resolution_retains_other_holds_and_confirmed_labels(
-    genie_live,
-):
+async def test_known_allergen_labels_remain_excluded_without_holding(genie_live):
     async with genie_live() as (http, model):
         headers = await auth(http, allergens=("shellfish",))
         first, second = await create(http, headers), await create(http, headers)
         await say(http, headers, first, "I cannot eat peanuts or sesame.")
         await say(http, headers, second, "Someone here may be allergic to tamarind.")
-        corrected = await say(
-            http, headers, first, "I confirm no additional allergies."
-        )
-        assert "ALLERGY_CLARIFICATION_REQUIRED" in codes(corrected)
-        assert (
-            "/genie/" + second.rsplit("/", 1)[1]
-            in find(corrected, "text_delta")[0]["text"]
-        )
-        await say(http, headers, second, "I confirm no additional allergies.")
         model.script.append(calls(("search_restaurants", {})))
         answer = await say(http, headers, first, "Please find lunch with no hurry.")
         assert not find(answer, "error")
@@ -1138,7 +1078,7 @@ async def test_conservative_resolution_retains_other_holds_and_confirmed_labels(
         conflict = await http.post(
             "/api/cart/items", headers=headers, json={"dish_id": "D0010", "quantity": 1}
         )
-        assert conflict.json()["detail"]["code"] == "ALLERGEN_VIOLATION"
+        assert conflict.json()["detail"]["code"] == "ALLERGY_VIOLATION"
 
 
 @pytest.mark.asyncio

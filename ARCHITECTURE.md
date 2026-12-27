@@ -57,9 +57,8 @@ Twiggy + Genie separates **untrusted LLM reasoning** from **authoritative commer
   - Catalog dishes with unknown `veg_type` or unclassified allergens raise `SAFETY_DATA_UNAVAILABLE`.
 - **Natural-language allergy parser (`allergy_language.py`)**:
   - Splits multi-clause declarations, handles negations (`"not allergic to ..."`), elliptical clauses (`"I don't have a peanut allergy; my guest does"`), and trailing search modifiers (`"without dairy under 350"`).
-  - Unknown or uncertain allergens set `allergy_unresolved = True` in `Conversation.context`.
 - **Account-wide safety propagation (`ordering_safety.py`)**:
-  - Because each user owns one shared cart, `ordering_restrictions` aggregates active dietary/allergen limits and unresolved allergy holds across all of the user's conversations and applies them to REST, MCP, and Genie catalog/cart/checkout operations.
+  - Because each user owns one shared cart, `ordering_restrictions` aggregates active dietary and allergen limits across the user's conversations and applies them to REST, MCP, and Genie catalog/cart/checkout operations.
 
 ### 4. Authenticated MCP server (`app/mcp/`)
 
@@ -75,7 +74,6 @@ Twiggy + Genie separates **untrusted LLM reasoning** from **authoritative commer
 1. **Lease & constraint derivation (`chat_service.start_turn`)**:
    - Claims an exclusive PostgreSQL row lease on `Conversation` (`409 CONVERSATION_BUSY` if another turn is active).
    - Redacts secrets/JWTs from the user message, classifies deterministic intent (`policies.interpret`) and explicit approval decisions (`approval_decision` when a `pending_checkout` or `approval_id` is active), updates `Memory` constraints (`update_constraints`), bumps cart version if safety rules tightened, and persists the user message.
-   - Blocks non-safe actions upfront if `unresolved_allergy_conversations` returns an active allergy hold.
 2. **LangGraph state machine (`app/agent/graph.py`)**:
 
 ```

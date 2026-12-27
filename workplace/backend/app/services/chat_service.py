@@ -27,7 +27,6 @@ from app.agent.state import AgentState, Memory, PendingCheckout
 from app.agent.streaming import Event
 from app.core.commerce_errors import CommerceError
 from app.core.config import Settings
-from app.guardrails.allergy_language import allergy_clarification
 from app.models import User
 from app.models.conversation import Conversation, ConversationMessage
 from app.repositories.cart_repository import cart_lines, find_cart
@@ -257,24 +256,7 @@ async def start_turn(
 
 
 def _allergy_hold_blocks(turn: Turn) -> bool:
-    action = turn.intent.action
-    return (
-        bool(turn.allergy_holds)
-        and not turn.intent.secret_request
-        and (
-            turn.decision == "approve"
-            or turn.decision != "decline"
-            and action not in SOCIAL_REPLIES
-            and action
-            not in {
-                "view_cart",
-                "remove_cart_item",
-                "clear_cart",
-                "track_order",
-                "cancel_order",
-            }
-        )
-    )
+    return False
 
 
 def _needs_mcp(turn: Turn) -> bool:
@@ -387,26 +369,9 @@ async def _run_turn(
                 "selected_dishes": [dish.id for dish in baseline.choices],
                 "pending_clarification": baseline.pending_clarification,
             }
-            if _allergy_hold_blocks(turn):
-                earlier = (
-                    () if journal.memory.allergy_unresolved else turn.allergy_holds
-                )
-                raise TurnFailure(
-                    "ALLERGY_CLARIFICATION_REQUIRED",
-                    allergy_clarification(earlier, reply=turn.message),
-                )
-            if (
-                baseline.allergy_unresolved
-                and not journal.memory.allergy_unresolved
-                and intent.action is None
-            ):
-                result = {
-                    "final_response": "I recorded your clarification. Your saved diet and confirmed exclusions still apply. What would you like me to look for?"
-                }
-            else:
-                result = await _invoke_agent(
-                    turn, settings, provider, emit, initial, metrics
-                )
+            result = await _invoke_agent(
+                turn, settings, provider, emit, initial, metrics
+            )
             text = result.get("final_response") or "What would you like me to look for?"
             succeeded = not result.get("error")
         except Exception as error:  # noqa: BLE001 - Provider and MCP exceptions must never reach SSE.
